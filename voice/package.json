@@ -1,0 +1,9 @@
+{
+  "name": "voice-console-voice",
+  "private": true,
+  "description": "Claude's voice for Voice Console: reads the answers aloud with Microsoft's online voices",
+  "license": "MIT",
+  "dependencies": {
+    "ws": "8.21.1"
+  }
+}

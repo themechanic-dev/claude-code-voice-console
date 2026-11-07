@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The only files this app lends another app: the photo the camera app takes for a message, and a file fetched from
+     the computer for the phone's own app for it to open (to read only). -->
+<paths>
+    <cache-path name="camera" path="camera/" />
+    <cache-path name="incoming" path="incoming/" />
+</paths>

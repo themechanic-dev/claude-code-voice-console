@@ -1,0 +1,20 @@
+{
+ "explosion": {
+  "file": "intro-explosion.mp4",
+  "width": 2560,
+  "height": 1440,
+  "fps": 24
+ },
+ "supernova": {
+  "file": "intro-supernova.mp4",
+  "width": 2560,
+  "height": 1088,
+  "fps": 24
+ },
+ "bigbang": {
+  "file": "intro-bigbang.mp4",
+  "width": 2560,
+  "height": 1440,
+  "fps": 24
+ }
+}

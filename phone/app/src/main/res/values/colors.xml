@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The console's colours (the Proxmox Controller's), light. -->
+    <color name="window">#FAFAFB</color>
+    <color name="icon_background">#1C71D8</color>
+</resources>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's microphone with sound on both sides, in one colour, for the notification bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <group android:translateX="-18" android:translateY="-15">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M54,31 a8,8 0 0 1 8,8 v11 a8,8 0 0 1 -16,0 v-11 a8,8 0 0 1 8,-8 z" />
+        <path
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="4"
+            android:strokeLineCap="round"
+            android:pathData="M41,49 A13,13 0 0 0 67,49 M54,62 V70 M47,71 H61" />
+        <path
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="3.5"
+            android:strokeLineCap="round"
+            android:pathData="M74,39 Q79,46 74,53 M80,34 Q88,46 80,58 M34,39 Q29,46 34,53 M28,34 Q20,46 28,58" />
+    </group>
+</vector>

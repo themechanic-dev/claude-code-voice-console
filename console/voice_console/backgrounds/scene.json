@@ -1,0 +1,26 @@
+{
+ "core": {
+  "file": "core-2k.mp4",
+  "width": 2560,
+  "height": 1440,
+  "fps": 24
+ },
+ "space": {
+  "file": "space-2k.mp4",
+  "width": 2560,
+  "height": 1440,
+  "fps": 24
+ },
+ "network": {
+  "file": "network-2k.mp4",
+  "width": 2560,
+  "height": 1440,
+  "fps": 24
+ },
+ "space2": {
+  "file": "space2-2k.mp4",
+  "width": 2560,
+  "height": 1440,
+  "fps": 24
+ }
+}

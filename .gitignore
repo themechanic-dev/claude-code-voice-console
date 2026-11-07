@@ -1,0 +1,32 @@
+# Only what is named here is part of the repository: everything else in this folder stays out.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/docs/
+/docs/*
+!/docs/images/
+!/console/
+!/voice/
+!/probe/
+/probe/*
+!/probe/spokenly-bridge/
+!/phone/
+!/installer/
+/installer/*
+!/installer/linux/
+!/installer/windows/
+
+# Made on each computer, never kept
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+node_modules/
+/probe/spokenly-bridge/.claude-plugin/types/
+/phone/local.properties
+/phone/.gradle/
+/phone/.kotlin/
+/phone/build/
+/phone/app/build/
+*.apk

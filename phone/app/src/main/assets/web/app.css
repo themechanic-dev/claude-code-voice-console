@@ -1,0 +1,339 @@
+/* The console's colours (the Proxmox Controller's), light and dark as the phone is. */
+:root {
+  --window: #fafafb; --card: #ffffff; --border: #dcdce0; --text: #1d1d20; --dim: #5e5e66;
+  --accent: #1c71d8; --danger: #c01c28; --success: #26a269; --warning: #9c6e03; --hover: #f0f0f3;
+  --rain-bg: #f2f9f4;
+  --halo: 0 0 3px var(--window), 0 0 6px var(--window), 0 0 10px var(--window);  /* around the words that lie bare */
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --window: #222226; --card: #2e2e32; --border: #3d3d42; --text: #f2f2f2; --dim: #a0a0a8;
+    --accent: #3584e4; --danger: #e5484d; --success: #3fb950; --warning: #e5a50a; --hover: #38383d;
+    --rain-bg: #020604;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--window); color: var(--text); }
+body { font: 16px/1.4 system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+
+/* The animated background: the video lies behind the page, which lets it show through its cards a little. A looping
+   video (not the rain, made in the theme's colours) gets a veil of the theme's colour over it, so the text reads well
+   in the light theme as in the dark, and a glow while a voice is heard: yours blue, Claude's green. */
+.backdrop { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; pointer-events: none; }
+.veil, .glow { position: fixed; inset: 0; z-index: -1; pointer-events: none; }
+.veil { background: color-mix(in srgb, var(--window) 72%, transparent); }
+@media (prefers-color-scheme: dark) { .veil { background: color-mix(in srgb, var(--window) 28%, transparent); } }
+.glow { opacity: 0; transition: opacity 0.15s linear;
+        background: radial-gradient(circle at 50% 50%, var(--glow-color) 0%, transparent 70%); }
+.glow.you { --glow-color: color-mix(in srgb, var(--accent) 34%, transparent); }
+.glow.claude { --glow-color: color-mix(in srgb, var(--success) 30%, transparent); animation: breathe 3.2s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { opacity: 0.25; } 50% { opacity: 0.8; } }
+@media (prefers-reduced-motion: reduce) { .glow.claude { animation: none; opacity: 0.5; } }
+.glow.claude.still { animation: none; opacity: 0.5; }  /* battery saver */
+html.animated { background: #000; }
+html.animated.rain { background: var(--rain-bg); }
+html.animated.native { background: transparent; }  /* the phone plays the video itself, behind the page */
+html.animated body { background: transparent; }
+html.animated .card, html.animated .list { background: color-mix(in srgb, var(--card) 86%, transparent); }
+
+header { display: flex; align-items: center; gap: 8px; padding: 14px 16px 6px; }
+/* In a conversation the header (the chat's name, App or Terminal) and the line under it (on air, what Claude does) stay
+   at the top, right under the phone's clock, while the messages scroll under them. */
+body.in-chat header { position: sticky; top: 0; z-index: 4; background: color-mix(in srgb, var(--window) 95%, transparent); }
+body.in-chat h1 { flex: 0 1 auto; }
+body.in-chat #chat-place { margin-right: auto; }
+.chat-top { position: sticky; top: var(--header, 56px); z-index: 4; margin: -6px -16px 0; padding: 6px 16px 10px;
+            background: linear-gradient(to bottom, color-mix(in srgb, var(--window) 95%, transparent) 75%, transparent); }
+.chat-top .status-row { margin-bottom: 4px; }
+.chat-top .doing { margin: 0 2px; }
+h1 { flex: 1; margin: 0; font-size: 22px; font-weight: 700; }
+h2 { font-size: 17px; margin: 18px 2px 8px; }
+.card h2 { margin-top: 0; }
+main { padding: 6px 16px 24px; }
+
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+.big { font-size: 24px; font-weight: 700; margin: 8px 0 4px; overflow-wrap: anywhere; }
+.dim { color: var(--dim); }
+.problem { color: var(--danger); }
+ol { padding-left: 22px; margin: 8px 0; }
+li { margin: 6px 0; }
+
+button {
+  font: inherit; color: var(--text); background: var(--hover); border: 1px solid var(--border);
+  border-radius: 10px; padding: 11px 16px; min-height: 46px;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; width: 100%; }
+button.danger { background: transparent; border-color: var(--danger); color: var(--danger); width: 100%; margin-top: 16px; }
+button.icon { background: transparent; border: none; padding: 8px; min-height: 0; width: 44px; height: 44px; }
+button.icon svg { width: 26px; height: 26px; fill: none; stroke: var(--text); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+.pill { display: inline-block; border-radius: 10px; padding: 2px 10px; font-weight: 700; font-size: 14px; }
+.pill.small { font-size: 13px; }
+.pill.online { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); }
+.pill.offline { background: color-mix(in srgb, var(--dim) 18%, transparent); color: var(--dim); }
+.pill.waiting { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning); }
+.status-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 2px 2px 12px; font-size: 14px; }
+.status-row button.small { min-height: 0; padding: 5px 14px; font-size: 14px; margin-left: auto; }
+.tip { margin-bottom: 14px; }
+.tip p { margin: 0 0 12px; }
+.voice-where { font-size: 14px; margin-top: 8px; }
+
+.list { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
+.list li { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; margin: 0; }
+.list li + li { border-top: 1px solid var(--border); }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--border); margin-top: 7px; flex: none; }
+.dot.on { background: var(--success); }
+.dot.ring { background: transparent; border: 1.5px solid var(--dim); }
+.list li.project { align-items: baseline; gap: 8px; padding: 12px 14px 6px; }
+.list li.project + li.chat { border-top: none; }
+.list li.project .arrow { color: var(--dim); width: 12px; flex: none; }
+.list li.project .name { font-weight: 700; }
+.list li.project .hint, .list li.project .count { font-size: 13px; color: var(--dim); }
+.list li.project .count { margin-left: auto; flex: none; }
+.list li.project .name, .list li.project .hint { min-width: 0; }
+.list li.project ~ li.chat { padding-left: 34px; }
+.list .name { overflow-wrap: anywhere; }
+.list .on-air .name { font-weight: 700; }
+.list .sub { font-size: 13px; color: var(--dim); }
+.list li.tap { cursor: pointer; }
+.list li.tap:active { background: var(--hover); }
+.list li.moving .sub { color: var(--warning); }
+/* Where a chat runs, and what Claude does in it (the console's chat_status.py): his report, 2026-11-04. */
+.list .name-row { display: flex; align-items: flex-start; gap: 8px; }
+.list .name-row .name { flex: 1; min-width: 0; }
+.tag { flex: none; border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; font-size: 12px;
+       color: var(--dim); margin-top: 2px; }
+.tag.terminal { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 60%, transparent); }
+.doing { font-size: 14px; font-weight: 700; }
+.list .doing { font-size: 13px; }
+.doing.thinking { color: var(--accent); }
+.doing.working { color: var(--success); }
+.doing.waiting { color: var(--dim); font-weight: 400; }
+#chat-doing { margin: 4px 2px 8px; text-shadow: var(--halo); }
+.hint { font-size: 14px; margin: -4px 2px 8px; }
+
+/* The field for the chat on air stays at the bottom, above the keyboard; the screen above leaves room for it. */
+#chat { padding-bottom: calc(var(--composer, 96px) + 16px); }
+#home.under-composer { padding-bottom: calc(var(--composer, 96px) + 16px); }
+.composer {
+  position: fixed; left: 0; right: 0; bottom: 0; margin: 0; padding: 8px 12px 12px;
+  /* See-through, fading upwards: the background shows, and the words scrolling behind it do not tangle with the buttons. */
+  background: linear-gradient(to top, color-mix(in srgb, var(--window) 88%, transparent) 55%, transparent);
+}
+.composer-row { display: flex; gap: 8px; align-items: flex-end; }
+.composer textarea {
+  flex: 1; font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--border);
+  border-radius: 12px; padding: 11px 12px; min-height: 46px; max-height: 168px; resize: none; overflow-y: auto;
+}
+.composer textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.composer button.primary { width: auto; flex: none; }
+.composer button:disabled { opacity: 0.45; }
+.saying { display: flex; align-items: center; gap: 8px; margin: 0 2px 6px; font-size: 14px; color: var(--success);
+          text-shadow: var(--halo); }
+.saying .speaker { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 2;
+                   stroke-linecap: round; stroke-linejoin: round; }
+.saying span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.saying button.icon { width: 38px; height: 38px; padding: 6px; }
+.saying button.icon svg { width: 22px; height: 22px; fill: var(--text); stroke: none; }
+.notice { margin: 0 2px 8px; font-size: 14px; color: var(--dim); text-shadow: var(--halo); }
+
+/* The three buttons at the bottom: Voice, Write and Attach. */
+.dock { display: flex; gap: 10px; }
+.dock-button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 56px;
+               font-weight: 600; background: transparent; text-shadow: var(--halo); }  /* see-through, as he asked */
+.dock-button svg { filter: drop-shadow(0 0 2px var(--window)); }
+.dock-button:active { background: color-mix(in srgb, var(--hover) 60%, transparent); }
+.dock-button svg, .mic-on svg, #voice-more svg { width: 26px; height: 26px; fill: none; stroke: var(--text);
+                 stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#voice svg { stroke: var(--accent); }
+.listening { display: flex; gap: 12px; align-items: center; }
+.mic-on { flex: none; width: 64px; height: 64px; border-radius: 50%; padding: 0; display: flex; align-items: center;
+          justify-content: center; background: var(--danger); border-color: var(--danger);
+          animation: pulse 1.4s ease-in-out infinite; }
+.mic-on svg { stroke: #fff; width: 30px; height: 30px; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 10px color-mix(in srgb, var(--danger) 25%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .mic-on { animation: none; } }
+.listen-text { flex: 1; min-width: 0; }
+#heard { max-height: 120px; overflow-y: auto; overflow-wrap: anywhere; }
+#editor button.icon { width: 40px; height: 46px; padding: 8px 4px; flex: none; }
+
+/* The files for the next message: a row of cards above the field, scrolled sideways when there are many. */
+.attachments { display: flex; gap: 8px; overflow-x: auto; margin: 0 0 8px; padding-bottom: 2px; scrollbar-width: none; }
+.card-file { position: relative; flex: none; width: 184px; display: flex; align-items: center; gap: 8px;
+             padding: 6px 4px 6px 6px; border-radius: 12px; background: var(--card); border: 1px solid var(--border);
+             overflow: hidden; }
+.card-file .thumb { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; flex: none; }
+.card-file .mark { display: flex; align-items: center; justify-content: center; background: var(--hover);
+                   font-size: 11px; font-weight: 700; color: var(--dim); }
+.card-file .words { flex: 1; min-width: 0; }
+.card-file .name { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-file .how { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-file button.remove { width: 34px; height: 34px; padding: 6px; flex: none; }
+.card-file button.remove svg { width: 20px; height: 20px; }
+.card-file .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--accent); }
+.card-file.done .bar { background: var(--success); }
+.card-file.problem { border-color: var(--danger); }
+.card-file.problem .how { color: var(--danger); white-space: normal; }
+.card-file.adding { justify-content: center; color: var(--dim); min-height: 58px; font-size: 14px; }
+.add-file { flex: none; display: flex; align-items: center; gap: 6px; min-height: 58px; padding: 6px 14px;
+            background: var(--card); border: 1px dashed var(--border); border-radius: 12px; font-weight: 600; }
+.add-file svg, #attach svg { width: 22px; height: 22px; fill: none; stroke: var(--text); stroke-width: 2;
+                             stroke-linecap: round; stroke-linejoin: round; flex: none; }
+#attach svg { width: 26px; height: 26px; }
+html.animated .card-file { background: color-mix(in srgb, var(--card) 88%, transparent); }
+
+/* Attach: where the files come from, as a sheet from the bottom. */
+.sheet-back { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-end;
+              z-index: 9; }
+.sheet { width: 100%; background: var(--card); border-radius: 16px 16px 0 0; border-top: 1px solid var(--border);
+         padding: 8px 12px calc(12px + env(safe-area-inset-bottom, 0px)); }
+.sheet button { width: 100%; display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 8px 12px;
+                background: transparent; border: none; border-radius: 10px; font-weight: 600; text-align: left; }
+.sheet button:active { background: var(--hover); }
+.sheet button svg { width: 26px; height: 26px; fill: none; stroke: var(--accent); stroke-width: 2;
+                    stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.sheet button.cancel { justify-content: center; color: var(--dim); border-top: 1px solid var(--border);
+                       border-radius: 0; margin-top: 4px; }
+
+/* One chat's conversation. */
+.messages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+/* No frame: the words lie on the background, each with a halo of the window's shade around its letters (light words a
+   dark one, dark words a light one), so they read on the video too. Who said what shows by the side. */
+.msg { max-width: 88%; padding: 2px 4px; overflow-wrap: anywhere; text-shadow: var(--halo); }
+.msg.you { align-self: flex-end; }
+.msg.claude { align-self: flex-start; }
+.msg pre, .msg code, .msg .file, .msg button { text-shadow: none; }
+.msg .at { font-size: 12px; color: var(--dim); margin-top: 4px; }
+.msg p { margin: 0 0 8px; }
+.msg p:last-of-type { margin-bottom: 0; }
+.msg ul, .msg ol { margin: 4px 0 8px; padding-left: 22px; }
+.msg li { margin: 2px 0; }
+.msg pre { margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--hover); overflow-x: auto; font-size: 13px;
+           white-space: pre-wrap; }
+.msg code { font-family: ui-monospace, monospace; font-size: 0.92em; background: var(--hover); border-radius: 4px;
+            padding: 0 3px; }
+.msg pre code { background: none; padding: 0; }
+.msg .heading { font-weight: 700; margin: 6px 0 4px; }
+.msg .pic { display: block; max-width: 100%; margin: 6px 0; border-radius: 8px; }
+.msg .pic:not([src]) { width: 200px; height: 120px; background: var(--hover); }  /* until it comes */
+.msg .file { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--hover); font-size: 14px;
+             display: flex; align-items: center; gap: 8px; }
+.msg .file .file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.msg .file button.small { min-height: 0; padding: 5px 12px; font-size: 14px; flex: none; background: var(--card); }
+.msg .file.gone { color: var(--dim); }
+.question-box { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.choice-question p { margin: 0; }
+.choice-row { display: flex; flex-wrap: wrap; gap: 8px; }
+button.choice { min-height: 40px; padding: 8px 14px; background: var(--card); text-align: left; text-shadow: none; }
+button.choice.picked { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.choice:disabled { opacity: 0.55; }
+button.choice.picked:disabled { opacity: 0.85; }
+button.choice.send { align-self: flex-start; font-weight: 600; }
+.viewer { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.92); display: flex; align-items: center;
+          justify-content: center; padding: 8px; z-index: 10; }
+.viewer { flex-direction: column; gap: 12px; }
+.viewer img { max-width: 100%; max-height: calc(100% - 70px); object-fit: contain; }
+.viewer-bar { display: flex; gap: 12px; }
+.viewer-bar button { min-width: 120px; }
+.viewer-bar button:not(.primary) { background: #2e2e32; color: #f2f2f2; border-color: #3d3d42; }
+header h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notice.problem { color: var(--danger); }
+.notice.ok { color: var(--success); }
+
+.setting { margin-top: 14px; }
+.setting-row { display: flex; gap: 12px; align-items: center; }
+.setting-row > div:first-child { flex: 1; }
+.setting .name { font-weight: 600; }
+.small { font-size: 13px; margin-top: 2px; }
+.signature { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-top: 16px; padding-top: 16px;
+             border-top: 1px solid var(--border); }
+.signature-mark { border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); border-radius: 4px; padding: 2px 10px;
+                  letter-spacing: 3px; font-size: 12px; color: color-mix(in srgb, var(--text) 75%, transparent); }
+.switch { display: flex; gap: 4px; flex: none; }
+.switch button { min-height: 38px; padding: 6px 14px; }
+.setting button.wide { width: 100%; margin-top: 12px; }
+.choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.choices button { min-height: 38px; padding: 6px 12px; width: auto; }
+.switch button.chosen, .choices button.chosen {
+  background: color-mix(in srgb, var(--accent) 28%, transparent); border-color: var(--accent); font-weight: 700; }
+
+.dialog { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; padding: 20px; }
+.dialog .card { width: 100%; }
+.dialog .buttons { display: flex; gap: 10px; margin-top: 12px; }
+.dialog .buttons button { flex: 1; width: auto; }
+
+/* Claude Mechanic's section */
+.mech-ask { margin-top: 14px; }
+.mech-how { margin-top: 12px; }
+.mech-how summary { cursor: pointer; }
+.mech-how ol { margin: 8px 0 0; padding-left: 20px; }
+.mech-how li { margin-bottom: 6px; }
+#mech-state, #dialog-text { white-space: pre-line; }
+
+/* The full screen: the phone's own stage, always dark over the video. Its bars are OpenArt's pictures drawn on black,
+   laid over the video by adding light (black vanishes); the words and the waveforms go in their rooms (bars.json). */
+.stage { position: relative; min-height: 100vh; display: flex; flex-direction: column; gap: 12px; color: #eef4ff;
+         padding: 14px 12px calc(var(--composer, 96px) + 16px); --halo: 0 0 3px #000, 0 0 6px #000, 0 0 10px #000; }
+.stage-close { position: absolute; top: 6px; right: 6px; z-index: 2; }
+.stage button.stage-close svg { stroke: #eef4ff; filter: drop-shadow(0 0 2px #000); }  /* light on the dark stage */
+.stage-subs { position: relative; margin: 30px 0 0; opacity: 0; transition: opacity 0.6s ease; }
+.stage-subs.speaking { opacity: 1; }
+.stage-subs img, .stage-bar img { display: block; width: 100%; height: auto; }  /* see-through black (make.py) */
+.stage-room { position: absolute; overflow: hidden; left: var(--subtitles-left, 6%); top: var(--subtitles-top, 28%);
+              width: var(--subtitles-width, 88%); height: var(--subtitles-height, 44%); }
+.stage-tape { position: relative; width: 100%; height: 100%; font-size: 17px; font-weight: 600; }
+.stage-tape span { position: absolute; left: 0; top: 0; height: 100%; display: flex; align-items: center;
+                   white-space: nowrap; will-change: transform; text-shadow: var(--halo); }
+/* In the middle, where the apps were (his wish): Claude's open question alone, large, its choices as buttons. No
+   frames on the stage (his choice, as in the chat): the words lie on the video with a dark halo around them. */
+.stage-question { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 4px 6px;
+                  text-shadow: var(--halo); }
+.stage-question .choice-question { font-size: 19px; font-weight: 600; line-height: 1.35; }
+/* A picture that came in the chat on air: over the stage's middle, for a few seconds (his wish, 2026-11-04). */
+.stage-picture { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+                 pointer-events: none; z-index: 5; opacity: 0; transition: opacity 0.4s ease; }
+.stage-picture.shown { opacity: 1; }
+.stage-picture img { max-width: 90vw; max-height: 56vh; border-radius: 14px; object-fit: contain;
+                     box-shadow: 0 6px 30px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.12); }
+.stage-question .choice-row { gap: 10px; }
+.stage-question button.choice { min-height: 48px; padding: 10px 16px; font-size: 16px; background: rgba(20, 28, 44, 0.85);
+                                color: #eef4ff; border-color: rgba(150, 190, 255, 0.4); }
+.stage-question button.choice.picked { background: var(--accent); border-color: var(--accent); }
+/* The panels drawn together at the top, small (his wish: the middle free for the question). */
+.stage-panels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px 8px; }
+.stage-panel { padding: 2px 2px; min-width: 0; text-shadow: var(--halo); }
+.stage-panel-name { font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; color: #9fb3d1; }
+.stage-panel-big { font-size: 15px; font-weight: 700; margin-top: 1px; overflow-wrap: anywhere; }
+.stage-panel-small { font-size: 10px; color: #c4d2e8; margin-top: 2px; overflow-wrap: anywhere; }
+.stage-panel.good .stage-panel-big { color: #6be38a; }
+.stage-panel.bad .stage-panel-big { color: #ff8a8d; }
+.stage-meter { height: 3px; margin-top: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.18); overflow: hidden;
+               box-shadow: 0 0 4px rgba(0, 0, 0, 0.8); }
+.stage-meter div { height: 100%; background: linear-gradient(90deg, #3584e4, #6fd3ff); }
+.stage-panel.bad .stage-meter div { background: linear-gradient(90deg, #e5a50a, #e5484d); }
+.stage-voice { margin-top: auto; width: 86%; align-self: center; opacity: 0; transition: opacity 0.5s ease; }
+.stage-voice.speaking { opacity: 1; }
+.stage-voice-name { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #9fb3d1;
+                    text-align: center; text-shadow: var(--halo); }
+.stage-voice.claude .stage-voice-name { color: #6be38a; }
+.stage-voice.you .stage-voice-name { color: #7fb4ff; }
+.stage-bar { position: relative; }
+/* The voice's bar under a conversation (the console's chosen one: JS sizes it and places its waveform). */
+.chat-voice { display: flex; justify-content: center; margin: 0 0 6px; pointer-events: none; }
+.chat-voice-bar { position: relative; opacity: 0; transition: opacity 0.5s ease; border-radius: 999px; }
+.chat-voice.speaking .chat-voice-bar { opacity: 1; }
+.chat-voice-bar img { display: block; width: 100%; height: 100%; }
+.chat-voice-bar canvas { position: absolute; }
+/* Its light lines want something dark behind them: the light theme gets a dark plate. */
+@media (prefers-color-scheme: light) { .chat-voice-bar { background: rgba(0, 0, 0, 0.66); } }
+.stage-bar canvas { position: absolute; left: var(--voice-left, 17%); top: var(--voice-top, 28%);
+                    width: var(--voice-width, 66%); height: var(--voice-height, 44%); }
+/* Turned sideways: the panels in three columns and the two voices side by side; it scrolls when it does not fit. */
+@media (orientation: landscape) {
+  .stage { padding-top: 8px; }
+  .stage-subs { margin-top: 4px; width: 78%; align-self: center; }
+  .stage-panels { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  .stage-voice { width: 52%; }
+}

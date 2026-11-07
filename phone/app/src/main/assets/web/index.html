@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Voice Console</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <!-- The animated background, behind everything: a looping video (in the app the phone plays it itself), the veil
+       over a looping video, and the glow while a voice is heard. -->
+  <video id="backdrop" class="backdrop" muted loop playsinline preload="auto" aria-hidden="true" hidden></video>
+  <div id="veil" class="veil" aria-hidden="true" hidden></div>
+  <div id="glow" class="glow" aria-hidden="true" hidden></div>
+
+  <header>
+    <button id="back" class="icon" aria-label="Back" hidden>
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <h1 id="title">Voice Console</h1>
+    <!-- In a conversation: App or Terminal, where the chat runs, as the list and the computer say. -->
+    <span id="chat-place" class="tag" hidden></span>
+    <!-- ⛶ The full screen: the phone's own stage. -->
+    <button id="stage-open" class="icon" aria-label="Full screen" hidden>
+      <svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
+    </button>
+    <!-- ☰, as the Proxmox Controller draws it: three lines in the text's colour, light and dark alike. -->
+    <button id="gear" class="icon" aria-label="Settings" hidden>
+      <svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></svg>
+    </button>
+  </header>
+
+  <!-- Pairing: the first thing a new phone sees. -->
+  <main id="pair" hidden>
+    <div class="card">
+      <h2>Pair this phone with your computer</h2>
+      <ol>
+        <li>On the computer, open Voice Console and switch <b>Phone</b> on.</li>
+        <li>Press <b>Pair a phone</b>. A code appears.</li>
+        <li>Press <b>Scan the code</b> below and point the camera at it.</li>
+      </ol>
+      <p class="dim">The phone must be on the same Wi-Fi as the computer.</p>
+      <button id="scan" class="primary">Scan the code</button>
+      <p id="pair-busy" class="dim" hidden></p>
+      <p id="pair-error" class="problem" hidden></p>
+    </div>
+  </main>
+
+  <!-- The chat on air and every chat by project, as the console shows them. -->
+  <main id="home" hidden>
+    <div class="status-row">
+      <span id="pill" class="pill"></span><span id="detail" class="dim"></span>
+      <button id="connect" class="small" hidden>Connect</button>
+    </div>
+    <!-- Until Android lets the app run in the background, Samsung's battery saving may cut it off with the screen off. -->
+    <div id="background" class="card tip" hidden>
+      <p>To hear Claude with the screen off, let Voice Console keep running in the background.</p>
+      <button id="allow-background" class="primary">Allow</button>
+    </div>
+    <div class="card">
+      <span class="pill online small" id="air-pill">On air</span>
+      <div id="air-name" class="big"></div>
+      <div id="air-doing" class="doing" hidden></div>
+      <div id="air-folder" class="dim"></div>
+      <div id="voice-where" class="voice-where dim" hidden></div>
+    </div>
+    <h2>Chats</h2>
+    <p id="chats-hint" class="dim hint">Tap a chat to see it and put it on air: one that is not running opens on the
+      computer first. Tap a project to fold it.</p>
+    <ul id="chats" class="list"></ul>
+    <p id="no-chats" class="dim" hidden>No chats on the computer yet.</p>
+  </main>
+
+  <!-- The full screen: the phone's own stage over the background video. At the top, what Claude says, moving from right
+       to left inside its bar, which fades when the voice falls silent, and the phone's instruments; in the middle,
+       Claude's open question alone (not the conversation), large, with its choices as buttons; at the bottom, one bar
+       with the voice heard now, Claude's (green) or yours (blue), never both: it comes when someone talks and fades
+       after you both fall silent, as on the computer. -->
+  <main id="stage" class="stage" hidden>
+    <button id="stage-close" class="icon stage-close" aria-label="Leave the full screen">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <div id="stage-subs" class="stage-subs" aria-live="polite">
+      <img src="bars/subtitles.png" alt="" aria-hidden="true">
+      <div class="stage-room"><div id="stage-tape" class="stage-tape"></div></div>
+    </div>
+    <div id="stage-panels" class="stage-panels"></div>
+    <div id="stage-question" class="stage-question" hidden></div>
+    <!-- A picture that came in the chat on air, in the middle for a few seconds, then gone by itself. -->
+    <div id="stage-picture" class="stage-picture" hidden><img id="stage-picture-img" alt=""></div>
+    <div id="stage-voice" class="stage-voice claude">
+      <div id="stage-voice-name" class="stage-voice-name">Claude</div>
+      <div class="stage-bar"><img src="bars/voice.png" alt="" aria-hidden="true"><canvas id="stage-wave"></canvas></div>
+    </div>
+  </main>
+
+
+  <!-- One chat's conversation: what you said and what Claude answered, as it goes on. -->
+  <main id="chat" hidden>
+    <!-- Stays at the top, under the header, while the conversation scrolls. -->
+    <div id="chat-top" class="chat-top">
+      <div class="status-row">
+        <span id="chat-pill" class="pill"></span>
+        <button id="chat-air" class="small" hidden></button>
+      </div>
+      <div id="chat-doing" class="doing" hidden></div>
+    </div>
+    <ol id="messages" class="messages"></ol>
+    <p id="no-messages" class="dim" hidden></p>
+  </main>
+
+  <!-- What to send to the chat on air. Three buttons: Voice (the phone's own speech recognition, which fills the field),
+       Write (the field and the keyboard, whose microphone works too) and Attach (photos, the camera, files). Nothing is
+       sent before Send is pressed. -->
+  <form id="composer" class="composer" hidden>
+    <!-- Under a conversation: the voice heard now, yours in blue or Claude's in green, in the bar and at the size chosen
+         in the console's Settings, as under the computer's conversation window. It keeps its room, and shows while
+         someone talks. -->
+    <div id="chat-voice" class="chat-voice" hidden aria-hidden="true">
+      <div class="chat-voice-bar"><img id="chat-voice-img" alt=""><canvas id="chat-wave"></canvas></div>
+    </div>
+    <!-- The sentence Claude is saying on this phone, and a button to silence it. -->
+    <div id="saying" class="saying" hidden>
+      <svg class="speaker" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+      <span id="saying-text"></span>
+      <button id="stop-voice" type="button" class="icon" aria-label="Stop Claude's voice">
+        <svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg>
+      </button>
+    </div>
+    <p id="notice" class="notice" hidden></p>
+    <div id="dock" class="dock">
+      <button id="voice" type="button" class="dock-button">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+        <span>Voice</span>
+      </button>
+      <button id="write" type="button" class="dock-button">
+        <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M9 10h.01M12 10h.01M15 10h.01M18 10h.01M8 14h8"/></svg>
+        <span>Write</span>
+      </button>
+      <button id="attach" type="button" class="dock-button">
+        <svg viewBox="0 0 24 24"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
+        <span>Attach</span>
+      </button>
+    </div>
+    <div id="listening" class="listening" hidden>
+      <button id="listen-stop" type="button" class="mic-on" aria-label="Stop listening">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+      </button>
+      <div class="listen-text">
+        <div class="dim small">Listening… Tap the microphone when you are done.</div>
+        <div id="heard"></div>
+      </div>
+    </div>
+    <!-- The files picked for this message: each a card that shows how much of it reached the computer; ✕ leaves it
+         out. The last card adds more. -->
+    <div id="attachments" class="attachments" hidden></div>
+    <div id="editor" class="composer-row" hidden>
+      <button id="discard" type="button" class="icon" aria-label="Discard the message">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+      <textarea id="message" rows="1" autocomplete="off" aria-label="Message"></textarea>
+      <button id="voice-more" type="button" class="icon" aria-label="Say more">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+      </button>
+      <button id="send" class="primary" type="submit">Send</button>
+    </div>
+  </form>
+
+  <!-- Settings: which computer, and unpairing. -->
+  <main id="settings" hidden>
+    <div class="card">
+      <div class="dim">Paired with</div>
+      <div id="set-name" class="big"></div>
+      <div id="set-address" class="dim"></div>
+      <div id="set-device" class="dim"></div>
+    </div>
+    <!-- Let Claude work on this phone: Android's debugging, for Claude on the computer, over Tailscale. -->
+    <div class="card setting">
+      <div class="setting-row">
+        <div>
+          <div class="name">Let Claude work on this phone</div>
+          <div id="rw-state" class="dim small"></div>
+        </div>
+        <div class="switch"><button id="rw-off">Off</button><button id="rw-on">On</button></div>
+      </div>
+    </div>
+    <!-- Away from home: the Tailscale app, turned on and off by this app. -->
+    <div class="card setting">
+      <div class="setting-row">
+        <div>
+          <div class="name">Away from home (Tailscale)</div>
+          <div id="ts-state" class="dim small"></div>
+        </div>
+        <div class="switch"><button id="ts-off">Off</button><button id="ts-on">On</button></div>
+      </div>
+      <button id="ts-open" class="wide">Get Tailscale</button>
+    </div>
+    <!-- Claude Mechanic: a friend's computer on this phone's USB cable, for Claude to look at and fix. -->
+    <div class="card setting">
+      <div class="name">Claude Mechanic</div>
+      <div id="mech-state" class="dim small"></div>
+      <button id="mech-chat" class="wide">Open the Mechanic chat</button>
+      <div id="mech-no-chat" class="dim small" hidden>Open a chat in the folder “Claude Mechanic” in the Claude app on
+        the computer once. Claude works in that chat.</div>
+      <button id="mech-tether" class="wide">Turn on USB tethering</button>
+      <button id="mech-end" class="wide" hidden>End session</button>
+      <div class="setting-row mech-ask">
+        <div>
+          <div class="name">Ask me before each command</div>
+          <div class="dim small">Claude waits for your yes here before each thing it does on the friend's computer.</div>
+        </div>
+        <div class="switch"><button id="mech-ask-off">Off</button><button id="mech-ask-on">On</button></div>
+      </div>
+      <details class="dim small mech-how">
+        <summary>How it works</summary>
+        <ol>
+          <li>Connect this phone to the friend's computer with a USB cable, and choose File transfer on the phone.</li>
+          <li>On the computer, open the phone's Download › Voice Console › Claude Mechanic folder and double-click
+            “Start Claude Mechanic”. Windows asks twice: Run, then Yes. On Linux, copy start-claude-mechanic.py to the
+            computer, and in a terminal: python3 start-claude-mechanic.py</li>
+          <li>Here, press Turn on USB tethering and switch it on. The window on the computer says Connected, and Claude
+            hears about it in the Mechanic chat.</li>
+          <li>Done: End session, or close the window on the computer. The helper puts back what it changed and deletes
+            itself. Then turn USB tethering off.</li>
+        </ol>
+      </details>
+    </div>
+    <div class="card setting">
+      <div class="setting-row">
+        <div>
+          <div class="name">Animated background</div>
+          <div class="dim small">Behind the screens. While you talk a blue glow rises from the middle, and a green one
+            while Claude talks here. It rests while the app is not on screen, in battery saver, and when Android's
+            animations are off.</div>
+        </div>
+      </div>
+      <div id="bg-choices" class="choices">
+        <button data-kind="plain">Off</button><button data-kind="rain">Digital rain</button>
+        <button data-kind="core">AI core</button><button data-kind="space">Deep space</button>
+        <button data-kind="space2">Deep space II</button><button data-kind="network">Neural network</button>
+      </div>
+    </div>
+    <button id="unpair" class="danger">Unpair this phone</button>
+    <p class="dim">After unpairing, this phone cannot connect until it is paired again.</p>
+    <div class="signature"><span class="signature-mark">HOME LAB</span><span class="dim small">by the mechanic</span></div>
+  </main>
+
+  <!-- Attach: where the files come from. -->
+  <div id="attach-menu" class="sheet-back" hidden>
+    <div class="sheet" role="menu">
+      <button id="pick-photos" type="button" role="menuitem">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+        <span>Photos</span>
+      </button>
+      <button id="pick-camera" type="button" role="menuitem">
+        <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        <span>Camera</span>
+      </button>
+      <button id="pick-files" type="button" role="menuitem">
+        <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+        <span>Files</span>
+      </button>
+      <button id="pick-cancel" type="button" class="cancel">Cancel</button>
+    </div>
+  </div>
+
+  <!-- A picture of the conversation, as large as the screen; a tap or Back closes it. Open shows it in the phone's own
+       app for pictures, Save keeps it in Downloads/Voice Console. -->
+  <div id="viewer" class="viewer" hidden>
+    <img id="viewer-picture" alt="">
+    <div class="viewer-bar"><button id="viewer-open" type="button">Open</button><button id="viewer-save" type="button"
+      class="primary">Save</button></div>
+  </div>
+
+  <div id="dialog" class="dialog" hidden>
+    <div class="card">
+      <p id="dialog-text"></p>
+      <div class="buttons"><button id="dialog-no">Cancel</button><button id="dialog-yes" class="primary"></button></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

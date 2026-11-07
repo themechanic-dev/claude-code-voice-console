@@ -1,0 +1,14 @@
+{
+  "uuid": "voice-console-windows@themechanic.store",
+  "name": "Voice Console windows",
+  "description": "Lets Claude, through Voice Console, open apps and look after their windows when you ask by voice: list them, bring one to the front, move it to another screen, maximize, minimize or close it. While Voice Console's full screen is up, it opens windows tidily in its middle, keeps them over it, and lets the arrow keys deal them like the cards of a card file, or turn them like the sides of a fan (a cube, up to six sides). It shows nothing and does nothing by itself.",
+  "shell-version": [
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "url": "https://themechanic.store",
+  "version": 8
+}
