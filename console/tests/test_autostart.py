@@ -30,7 +30,8 @@ class LoginEntry(unittest.TestCase):
         autostart.set_on(True, self.file)
         text = self.file.read_text(encoding="utf-8")
         argv, folder = autostart.command()
-        self.assertIn(f'Exec="{sys.executable}" "-m" "voice_console"', text)
+        exec_line = " ".join(autostart._quote(a) for a in (sys.executable, "-m", "voice_console"))  # \\ on Windows
+        self.assertIn(f"Exec={exec_line}", text)
         self.assertIn(f"Path={folder}", text)
         self.assertTrue((folder / "voice_console" / "__init__.py").exists())
         self.assertIn("X-GNOME-Autostart-enabled=true", text)
@@ -65,16 +66,85 @@ class LoginEntry(unittest.TestCase):
             python.parent.mkdir()
             python.touch()
             python.with_name("pythonw.exe").touch()
-            with mock.patch.object(autostart, "command",
-                                   lambda: ([str(python), "-m", "voice_console"], Path("C:/dm/Φωνή/console"))):
+            folder = Path("C:/dm/Φωνή/console")  # written as the system writes paths (\\ on Windows)
+            with mock.patch.object(autostart, "command", lambda: ([str(python), "-m", "voice_console"], folder)):
                 autostart.set_on(True, file)
             self.assertTrue(autostart.is_on(file))
             text = file.read_text(encoding="utf-16")
-            self.assertIn('shell.CurrentDirectory = "C:/dm/Φωνή/console"', text)
+            self.assertIn(f'shell.CurrentDirectory = "{folder}"', text)
             self.assertIn(f'shell.Run """{python.with_name("pythonw.exe")}"" ""-m"" ""voice_console""", 0, False',
                           text)
             autostart.set_on(False, file)
             self.assertFalse(autostart.is_on(file))
+
+
+class EarlierEntries(unittest.TestCase):
+    """The console's own entries that an earlier console wrote, written again as this one writes them."""
+
+    def setUp(self):
+        import os
+        self.home = tempfile.TemporaryDirectory()
+        self.old = {name: os.environ.get(name) for name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME")}
+        os.environ["XDG_DATA_HOME"] = str(Path(self.home.name) / "data")
+        os.environ["XDG_CONFIG_HOME"] = str(Path(self.home.name) / "config")
+        self.app = autostart.app_entry_file()
+        self.login = Path(self.home.name) / "config" / "autostart" / f"{autostart.APP_ID}.desktop"
+        for file in (self.app, self.login):
+            file.parent.mkdir(parents=True)
+
+    def tearDown(self):
+        import os
+        for name, value in self.old.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        self.home.cleanup()
+
+    def refresh(self):
+        with mock.patch.object(autostart.sys, "platform", "linux"), \
+                mock.patch.object(autostart, "entry_file", return_value=self.login):
+            return autostart.refresh_entries()
+
+    # As 0.4x wrote them on 01/11: no icon, no window class (a cog in the dock), two main categories.
+    OLD_APP = ("[Desktop Entry]\nType=Application\nName=Voice Console\nExec=\"/usr/bin/python3\" \"-m\" "
+               "\"voice_console\"\nTerminal=false\nCategories=Utility;AudioVideo;\n")
+    OLD_LOGIN = ("[Desktop Entry]\nType=Application\nName=Voice Console\nExec=\"/usr/bin/python3\" \"-m\" "
+                 "\"voice_console\"\nX-GNOME-Autostart-enabled=true\n")
+
+    def test_an_earlier_consoles_entries_are_written_again(self):
+        self.app.write_text(self.OLD_APP, encoding="utf-8")
+        self.login.write_text(self.OLD_LOGIN, encoding="utf-8")
+        self.assertEqual(self.refresh(), [self.app, self.login])
+        text = self.app.read_text(encoding="utf-8")
+        self.assertIn("StartupWMClass=Voice Console", text)
+        self.assertIn("Categories=Utility;Accessibility;", text)
+        self.assertIn("Icon=", text)
+        self.assertIn("X-GNOME-Autostart-Delay=", self.login.read_text(encoding="utf-8"))
+        self.assertEqual(self.refresh(), [])  # as this console writes them now: left alone
+
+    def test_an_entry_switched_off_or_not_the_consoles_is_left_alone(self):
+        off = self.OLD_LOGIN.replace("enabled=true", "enabled=false")
+        self.login.write_text(off, encoding="utf-8")
+        someone_elses = "[Desktop Entry]\nType=Application\nName=Voice Console\nExec=my-own-launcher\n"
+        self.app.write_text(someone_elses, encoding="utf-8")
+        self.assertEqual(self.refresh(), [])
+        self.assertEqual(self.login.read_text(encoding="utf-8"), off)
+        self.assertEqual(self.app.read_text(encoding="utf-8"), someone_elses)
+
+    def test_no_entries_none_written(self):
+        self.assertEqual(self.refresh(), [])
+        self.assertFalse(self.app.exists())
+
+    def test_the_entry_is_valid_for_the_desktop(self):
+        import shutil
+        import subprocess
+        if shutil.which("desktop-file-validate") is None:
+            self.skipTest("desktop-file-validate is not here")
+        self.app.write_text(autostart.entry_text(["/usr/bin/python3", "-m", "voice_console"], Path("/opt/vc"),
+                                                 autostart=False), encoding="utf-8")
+        result = subprocess.run(["desktop-file-validate", str(self.app)], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout + result.stderr), (0, ""))
 
 
 if __name__ == "__main__":

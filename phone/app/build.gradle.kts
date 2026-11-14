@@ -22,8 +22,8 @@ android {
         applicationId = "store.themechanic.voiceconsole"
         minSdk = 30
         targetSdk = 36
-        versionCode = 45
-        versionName = "0.25.2"
+        versionCode = 46
+        versionName = "0.25.3"
     }
 
     signingConfigs {

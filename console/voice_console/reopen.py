@@ -3,8 +3,9 @@
 After the computer or the Claude app restarts, no chat runs until the person opens one in the app, so a phone away
 from home has nothing to talk to. The console keeps track of the chat on air and, when no chat runs a little while
 after the console started, or after the Claude app started again, it opens that chat with the app's own link,
-claude://code/continue?session=local_<id>, which also starts the app if it is not running (measured 2026-10-31: a
-chat that did not run was open and on air within two seconds). It opens at most once for each start, never in a loop,
+claude://code/continue?session=local_<id>, which also starts the app if it is not running (measured 2026-10-31: the
+chat opens within two seconds). Opened is not running: measured three times later, the chat goes on air only after a
+message is typed in it on the computer, so the Help tells the person to type one before leaving home. It opens at most once for each start, never in a loop,
 and never because the person closed the app (only a new start of the app counts).
 
 The app keeps a record of each chat, its own id (local_<id>) beside the id the voice bridge knows (cliSessionId), in

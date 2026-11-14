@@ -8,11 +8,17 @@ there a moment after the last sentence so it does not rise and fall between sent
 exactly as it was. Claude's voice itself and the dictation app's own sounds are never touched.
 
 The sound server remembers each program's volume for the next time it plays (PipeWire's WirePlumber keeps it in
-~/.local/state/wireplumber/stream-properties), so what is changed here must always be put back:
+~/.local/state/wireplumber/stream-properties, by program or by the role its sound plays), so what is changed here must
+always be put back:
 - before a stream is changed, its own volume is written to a file (ducked.json); at the next start, whatever is still
   in it is put back;
-- a program that closed while lowered comes back lowered the next time it plays, as the sound server remembered it:
-  when a stream of that program appears at exactly the volume set here, its own volume is put back;
+- a new stream starts at the volume the sound server remembers for its program, and that can be a volume set here: a
+  program with more than one stream (Chrome reads aloud on a mono stream of its own, beside the page's stereo one, and
+  starts a new one for each thing it says), or a program that closed while lowered. Every volume set here is kept with
+  the volume it was set from, so a stream met at one of them is taken back to that volume: never lowered on top of a
+  lowering, on any number of channels, also after the program or the console started again;
+- what an earlier console left lowered (0.45.3 and before could leave a program at a third on the slider, or a third of
+  a third) is put back the first time each program plays;
 - a volume the person changed meanwhile is theirs, and is left as they set it.
 
 The streams and their volumes come from a backend: PipeWire on Linux (below); on Windows, Windows' own per-program
@@ -30,14 +36,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from voice_console.levels import CLAUDE_STREAM, DICTATION_APP
-from voice_console.mixer import read_mute_others, read_others_percent
+from voice_console.mixer import DEFAULT_OTHERS_PERCENT, read_mute_others, read_others_percent
 
 log = logging.getLogger(__name__)
 
 HOLD_SECONDS = 1.5  # lowered this long after Claude's last sentence: the gap between two sentences is shorter
-PENDING_DAYS = 7  # a program closed while lowered is put back if it plays again within this long
+REMEMBER_DAYS = 30  # a volume set here is known as this console's for this long after it was last set
+KNOWN_MOST = 200  # volumes set here that are kept, the newest
+OLD_POWERS = 3  # an earlier console could lower a program on top of its own lowering: up to a third of a third of a third
 NORMAL, MUTED, LOWERED = "normal", "muted", "lowered"
-TOLERANCE = 1e-3  # relative; the sound server keeps volumes as 32-bit floats
+TOLERANCE = 1e-3  # relative; the sound server keeps volumes as 32-bit floats, and writes them down with 6 decimals
+FLOOR = 1e-6  # absolute: the sound server's file keeps 6 decimals
 
 
 @dataclass(frozen=True)
@@ -55,8 +64,32 @@ class Volume:
 
     def same_as(self, other: "Volume | None") -> bool:
         return (other is not None and self.mute == other.mute and len(self.volumes) == len(other.volumes)
-                and all(math.isclose(a, b, rel_tol=TOLERANCE, abs_tol=1e-6)
+                and all(math.isclose(a, b, rel_tol=TOLERANCE, abs_tol=FLOOR)
                         for a, b in zip(self.volumes, other.volumes)))
+
+    def level(self) -> float | None:
+        """The one level all its channels are at; None when they differ."""
+        first = self.volumes[0]
+        if all(math.isclose(v, first, rel_tol=TOLERANCE, abs_tol=FLOOR) for v in self.volumes):
+            return first
+        return None
+
+    def matches(self, other: "Volume | None") -> bool:
+        """The same volume, also on another number of channels: the sound server gives a program's new mono stream the
+        volume it remembers from the program's stereo one."""
+        if self.same_as(other):
+            return True
+        if other is None or self.mute != other.mute:
+            return False
+        mine, theirs = self.level(), other.level()
+        return (mine is not None and theirs is not None
+                and math.isclose(mine, theirs, rel_tol=TOLERANCE, abs_tol=FLOOR))
+
+    def on_channels(self, count: int) -> "Volume":
+        """This volume for a stream of `count` channels (a stereo volume for a mono stream: its louder channel)."""
+        if len(self.volumes) == count:
+            return self
+        return Volume((max(self.volumes),) * count, self.mute)
 
     def to_json(self) -> dict:
         return {"volumes": list(self.volumes), "mute": self.mute}
@@ -89,8 +122,13 @@ class Ducker:
         self._hold_until = 0.0
         # serial → {"stream": Stream, "own": Volume, "set": Volume | None}; the streams changed now
         self._changed: dict[str, dict] = {}
-        # app → {"own": Volume, "set": Volume, "at"}: programs that closed while changed
-        self._pending: dict[str, dict] = {}
+        # every volume set here, with the stream's own volume it was set from, newest last:
+        # [{"app", "own": Volume, "set": Volume, "at"}]. A stream met at one of them was given it by the sound server.
+        self._known: list[dict] = []
+        # the programs met already: what an earlier console left lowered is looked for once per program
+        self._met: set[str] = set()
+        # the streams looked at while nothing is changed, found as they should be (only those playing now)
+        self._seen: set[str] = set()
         self._load()
 
     # The look
@@ -113,10 +151,12 @@ class Ducker:
         self.mode = mode
         alive = {stream.serial for stream in streams}
         for serial in [s for s in self._changed if s not in alive]:
-            self._closed_while_changed(self._changed.pop(serial))
+            self._changed.pop(serial)
+            self._save()  # closed while changed: met again at the volume set here, it is known (_known)
+        self._seen &= alive
         for stream in streams:
             if mode == NORMAL:
-                self._put_back(stream)
+                self._put_back(stream, others_percent)
             else:
                 self._change(stream, mode, others_percent)
         self._expire(now)
@@ -124,7 +164,7 @@ class Ducker:
     def release(self) -> None:
         """Every stream changed now goes back as it was (the console is closing)."""
         for entry in list(self._changed.values()):
-            self._put_back(entry["stream"])
+            self._put_back(entry["stream"], DEFAULT_OTHERS_PERCENT)
         self.mode = NORMAL
 
     # One stream
@@ -143,7 +183,10 @@ class Ducker:
             current = self.backend.read(stream)
             if current is None:
                 return
-            entry = {"stream": stream, "own": self._own_from_pending(stream, current), "set": None}
+            # a stream that played before anything was changed plays at its own volume (the person's, if changed since);
+            # only a stream new now can have been given a volume set here
+            own = current if stream.serial in self._seen else self._own(stream, current, others_percent)
+            entry = {"stream": stream, "own": own, "set": None}
             self._changed[stream.serial] = entry
             self._save()  # the stream's own volume is on disk before it is changed
         wanted = self._wanted(entry["own"], mode, others_percent)
@@ -157,60 +200,118 @@ class Ducker:
                 del self._changed[stream.serial]
                 self._save()
                 return
+        self._remember(stream.app, entry["own"], wanted)  # known before the sound server can give it to another
         if self.backend.write(stream, wanted):
             entry["set"] = wanted
-            self._save()
+        self._save()
 
-    def _put_back(self, stream: Stream) -> None:
+    def _put_back(self, stream: Stream, others_percent: int) -> None:
         entry = self._changed.pop(stream.serial, None)
         if entry is None:
-            pending = self._pending.get(stream.app)
-            if pending is not None:  # a program that closed while changed, playing again
-                current = self.backend.read(stream)
-                if current is not None and current.same_as(pending["set"]):
-                    self.backend.write(stream, pending["own"])
-                    log.info("put back the volume of %s, closed while changed", stream.app)
-                if current is not None:
-                    del self._pending[stream.app]
-                    self._save()
+            self._check(stream, others_percent)
             return
+        self._seen.add(stream.serial)
         if entry["set"] is not None:
             current = self.backend.read(stream)
-            if current is None:  # went away this moment: put back when it plays again
-                self._closed_while_changed(entry)
+            if current is None:  # went away this moment: known when it plays again
+                self._save()
                 return
             if current.same_as(entry["set"]):
                 self.backend.write(stream, entry["own"])
         self._save()
 
-    def _own_from_pending(self, stream: Stream, current: Volume) -> Volume:
-        """A stream met for the first time: its own volume is what it plays at now, unless it is a program that closed
-        while changed and came back at the volume set here: then it is the volume it had before."""
-        pending = self._pending.pop(stream.app, None)
-        if pending is not None and current.same_as(pending["set"]):
-            return pending["own"]
-        return current
+    def _check(self, stream: Stream, others_percent: int) -> None:
+        """A stream met while nothing is changed: put back, if the sound server gave it a volume set here (or an earlier
+        console left its program lowered). Each stream is looked at once; none, while there is nothing to look for."""
+        if stream.serial in self._seen:
+            return
+        if not self._known and stream.app in self._met:
+            self._seen.add(stream.serial)
+            return
+        current = self.backend.read(stream)
+        if current is None:
+            return
+        self._seen.add(stream.serial)
+        own = self._own(stream, current, others_percent)
+        if not own.same_as(current) and self.backend.write(stream, own):
+            log.info("put back the volume of %s, left lowered", stream.app)
 
-    def _closed_while_changed(self, entry: dict) -> None:
-        if entry["set"] is not None:
-            self._pending[entry["stream"].app] = {"own": entry["own"], "set": entry["set"], "at": self.clock()}
-        self._save()
+    def _own(self, stream: Stream, current: Volume, others_percent: int) -> Volume:
+        """A stream met for the first time: its own volume is what it plays at now, unless that is a volume set here
+        (then it is the volume that one was set from) or what an earlier console left lowered."""
+        own = self._recognised(stream.app, current)
+        if own is None and stream.app not in self._met:
+            own = self._left_lowered(current, others_percent)
+            if own is not None:
+                log.info("%s was left lowered by an earlier console", stream.app)
+        if stream.app not in self._met:
+            self._met.add(stream.app)
+            self._save()
+        return current if own is None else own
+
+    def _recognised(self, app: str, current: Volume) -> Volume | None:
+        """When `current` is a volume set here, the own volume it was set from, on the stream's channels; followed back
+        when that one too was set here."""
+        found = None
+        volume = current
+        for _ in range(OLD_POWERS + 1):
+            record = self._record_of(app, volume)
+            if record is None:
+                break
+            record["at"] = self.clock()
+            volume = found = record["own"].on_channels(len(current.volumes))
+        return found
+
+    def _record_of(self, app: str, volume: Volume) -> dict | None:
+        """The volume set here that `volume` is: one set for this program first; then, unless it is this program's own
+        volume as it was, one set for any (the sound server remembers by role too, which programs share)."""
+        same = [record for record in reversed(self._known) if record["app"] == app]
+        for record in same:
+            if volume.matches(record["set"]):
+                return record
+        if any(volume.matches(record["own"]) for record in same):
+            return None
+        return next((record for record in reversed(self._known) if volume.matches(record["set"])), None)
+
+    @staticmethod
+    def _left_lowered(current: Volume, others_percent: int) -> Volume | None:
+        """Full volume, when `current` is what an earlier console could leave a program at full volume lowered to: the
+        share, or the share of the share (0.45.3 and before lowered a program's new stream once more)."""
+        level = current.level()
+        if current.mute or level is None or level <= 0:
+            return None
+        for percent in {DEFAULT_OTHERS_PERCENT, others_percent}:
+            part = share(percent)
+            if 0 < part < 1 and any(math.isclose(level, part ** power, rel_tol=TOLERANCE, abs_tol=FLOOR)
+                                    for power in range(1, OLD_POWERS + 1)):
+                return Volume((1.0,) * len(current.volumes), False)
+        return None
+
+    def _remember(self, app: str, own: Volume, wanted: Volume) -> None:
+        now = self.clock()
+        for record in self._known:
+            if record["app"] == app and record["set"].same_as(wanted):
+                record.update(own=own, at=now)
+                break
+        else:
+            self._known.append({"app": app, "own": own, "set": wanted, "at": now})
+            del self._known[:-KNOWN_MOST]
 
     def _expire(self, now: float) -> None:
-        old = [app for app, pending in self._pending.items() if now - pending["at"] > PENDING_DAYS * 86400]
-        for app in old:
-            del self._pending[app]
-        if old:
+        kept = [record for record in self._known if now - record["at"] <= REMEMBER_DAYS * 86400]
+        if len(kept) != len(self._known):
+            self._known = kept
             self._save()
 
-    # The file: what was changed and is not back yet
+    # The file: what was changed and is not back yet, and what was set here
 
     def _save(self) -> None:
         data = {"changed": {serial: {"id": e["stream"].node_id, "app": e["stream"].app, "own": e["own"].to_json(),
                                      "set": e["set"].to_json() if e["set"] is not None else None}
                             for serial, e in self._changed.items()},
-                "pending": {app: {"own": p["own"].to_json(), "set": p["set"].to_json(), "at": p["at"]}
-                            for app, p in self._pending.items()}}
+                "known": [{"app": r["app"], "own": r["own"].to_json(), "set": r["set"].to_json(), "at": r["at"]}
+                          for r in self._known],
+                "met": sorted(self._met)}
         try:
             self.file.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.file.with_name(self.file.name + ".tmp")
@@ -221,7 +322,8 @@ class Ducker:
 
     def _load(self) -> None:
         """What an earlier console changed and did not put back: streams still playing are put back at the first look
-        (they are met as changed); the rest wait for their program to play again."""
+        (they are met as changed); the rest when their program plays again. A file of 0.45.3 and before kept, instead
+        of "known", "pending": {app: {"own", "set", "at"}}, the programs closed while changed."""
         try:
             data = json.loads(self.file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -236,11 +338,21 @@ class Ducker:
             own, wanted = Volume.from_json(item.get("own")), Volume.from_json(item.get("set"))
             if own is not None:
                 self._changed[stream.serial] = {"stream": stream, "own": own, "set": wanted}
-        for app, item in (data.get("pending") or {}).items():
-            own, wanted = Volume.from_json((item or {}).get("own")), Volume.from_json((item or {}).get("set"))
-            at = (item or {}).get("at")
-            if own is not None and wanted is not None and isinstance(at, (int, float)):
-                self._pending[str(app)] = {"own": own, "set": wanted, "at": float(at)}
+                if wanted is not None:
+                    self._remember(stream.app, own, wanted)
+        records = [item for item in (data.get("known") or []) if isinstance(item, dict)]
+        pending = data.get("pending")
+        if isinstance(pending, dict):
+            records += [dict(item, app=app) for app, item in pending.items() if isinstance(item, dict)]
+        for item in records:
+            own, wanted, at = Volume.from_json(item.get("own")), Volume.from_json(item.get("set")), item.get("at")
+            if own is not None and wanted is not None and isinstance(at, (int, float)) and isinstance(
+                    item.get("app"), str):
+                self._known.append({"app": item["app"], "own": own, "set": wanted, "at": float(at)})
+        del self._known[:-KNOWN_MOST]
+        met = data.get("met")
+        if isinstance(met, list):
+            self._met = {app for app in met if isinstance(app, str)}
 
 
 class OtherSounds:

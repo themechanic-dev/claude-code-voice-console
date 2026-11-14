@@ -58,6 +58,11 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["QT_QPA_PLATFORM"] = chosen
     if sys.platform.startswith("linux"):
         place.escape_startup_id()  # before Qt reads it
+        try:
+            for file in autostart.refresh_entries():  # an earlier console's, written again as this one writes them
+                logging.getLogger(__name__).info("wrote the entry %s again", file)
+        except OSError:
+            logging.getLogger(__name__).warning("the console's entries could not be looked at", exc_info=True)
     app = QApplication(argv)
     if chosen:  # read once, just now: the programs the console starts (the Claude app, players…) choose their own
         os.environ.pop("QT_QPA_PLATFORM", None)  # (measured 2026-11-02: the Claude app it opened passed it on)

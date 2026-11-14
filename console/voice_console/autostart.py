@@ -7,7 +7,12 @@ its folder. Other systems: not yet (the switch is left out there).
 
 The console's application entry (~/.local/share/applications, XDG_DATA_HOME) is written here too, when no installed
 one exists: the desktop needs one to know the console by its id, and to keep a key of its own for it (shortcut.py).
-It also shows the console among the computer's applications."""
+It also shows the console among the computer's applications.
+
+An entry an earlier console wrote is written again at the start when this console would write it otherwise (0.45.3 and
+before could leave one without the icon and the window's class: a cog in the dock, measured 2026-11-07). Only the
+console's own entries, running the console (voice_console in their Exec line), are rewritten; one switched off is left
+off."""
 
 from __future__ import annotations
 
@@ -20,6 +25,7 @@ from voice_console import APP_NAME
 APP_ID = "store.themechanic.VoiceConsole"
 DELAY_SECONDS = 10  # after logging in: the sound server and the network are up by then
 ICON = Path(__file__).with_name("icons") / "voice-console.png"  # the window's, and the entries'
+CATEGORIES = "Utility;Accessibility;"  # one main category (freedesktop): Utility, and Accessibility within it
 
 
 def supported() -> bool:
@@ -90,6 +96,38 @@ def write_app_entry() -> None:
     temporary.replace(file)
 
 
+def _ours(text: str) -> bool:
+    """An entry that runs the console: one an earlier console wrote."""
+    return any(line.startswith("Exec=") and "voice_console" in line for line in text.splitlines())
+
+
+def refresh_entries() -> list[Path]:
+    """Linux: the console's own entries (the application entry, and the login one while it is on), written again when
+    they are not what this console writes now. Gives the files written again."""
+    if not sys.platform.startswith("linux"):
+        return []
+    argv, folder = command()
+    written = []
+    for file, autostart in ((app_entry_file(), False), (entry_file(), True)):
+        try:
+            text = file.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not _ours(text) or (autostart and not is_on(file)):
+            continue
+        wanted = entry_text(argv, folder, autostart=autostart)
+        if text == wanted:
+            continue
+        try:
+            temporary = file.with_name(file.name + ".tmp")
+            temporary.write_text(wanted, encoding="utf-8")
+            temporary.replace(file)
+            written.append(file)
+        except OSError:
+            continue
+    return written
+
+
 def entry_text(argv: list[str], folder: Path | None, autostart: bool = True) -> str:
     lines = ["[Desktop Entry]", "Type=Application", f"Name={APP_NAME}",
              "Comment=Talk to Claude by voice, here and from your phone",
@@ -104,7 +142,7 @@ def entry_text(argv: list[str], folder: Path | None, autostart: bool = True) -> 
     if autostart:
         lines += ["X-GNOME-Autostart-enabled=true", f"X-GNOME-Autostart-Delay={DELAY_SECONDS}"]
     else:
-        lines += ["Categories=Utility;AudioVideo;", "StartupNotify=false"]
+        lines += [f"Categories={CATEGORIES}", "StartupNotify=false"]
     return "\n".join(lines) + "\n"
 
 

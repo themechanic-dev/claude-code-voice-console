@@ -406,8 +406,9 @@ function renderSettings() {
   $("rw-off").classList.toggle("chosen", !rw.on);
   $("rw-on").disabled = $("rw-off").disabled = !rw.allowed;
   $("rw-state").textContent = !rw.allowed ?
-    "Needs a one-time permission from the computer: connect this phone to it once with debugging (adb), then " +
-    "Voice Console gives it." :
+    "Needs a one-time permission from the computer: connect this phone to it with debugging (adb) and run once " +
+    "adb shell pm grant store.themechanic.voiceconsole android.permission.WRITE_SECURE_SETTINGS " +
+    "(or ask Claude on the computer to do it)." :
     !rw.on ? "Off: debugging is off on this phone, and nothing listens for it." :
     rw.portOpen === false ? `On, but port ${rw.port} is closed (the phone restarted): back home, the computer opens it ` +
                              "again." :

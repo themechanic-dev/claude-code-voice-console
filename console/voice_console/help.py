@@ -219,8 +219,9 @@ def sections(folder: Path) -> list[tuple[str, str]]:
         ("After a restart",
          "In <b>☰ → Settings</b>:<br>"
          "• <b>Reopen the last chat after a restart</b> — when no chat runs a little after the console or the "
-         "Claude app starts (about 20 seconds), the chat that was on air is opened again, so a phone away from home "
-         "has a chat to talk to. Never twice within two minutes.<br>"
+         "Claude app starts (about 20 seconds), the chat that was on air is opened again in the Claude app. Never twice "
+         "within two minutes. Opening it is not enough for the phone: the chat runs only after a message is typed in "
+         "it on the computer, so before you leave home, type one message there.<br>"
          "• <b>Start the console when you log in</b> — after the computer restarts, the console starts by itself, "
          "so the phone can connect again and the last chat opens again."),
         ("The window",

@@ -62,7 +62,7 @@ Path=/opt/voice-console/console
 Icon=voice-console
 StartupWMClass=Voice Console
 Terminal=false
-Categories=Utility;AudioVideo;
+Categories=Utility;Accessibility;
 StartupNotify=false
 ENTRY_EOF_7731
 
