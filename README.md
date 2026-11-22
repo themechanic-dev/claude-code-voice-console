@@ -118,11 +118,11 @@ it and talk to Claude. Nothing is installed there, and that computer needs no in
 
 Download from [Releases](https://github.com/themechanic-dev/claude-code-voice-console/releases):
 
-- **Windows 11** — run `VoiceConsole-Setup-0.45.4.exe` (317 MB).
-- **Ubuntu 26.04** — open `voice-console_0.45.4_amd64.deb` (273 MB), or from a terminal:
+- **Windows 11** — run `VoiceConsole-Setup-0.45.5.exe` (317 MB).
+- **Ubuntu 26.04** — open `voice-console_0.45.5_amd64.deb` (273 MB), or from a terminal:
 
   ```bash
-  sudo apt install ./voice-console_0.45.4_amd64.deb
+  sudo apt install ./voice-console_0.45.5_amd64.deb
   ```
 
 - **Android 11 or later** — install `voice-console-0.25.3.apk` (19 MB) on your phone.

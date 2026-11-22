@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import {
-  alreadyAsked, claudeMode, deskInstructions, isAbsolutePath, isAppMessage, keysForPeople, NO_CHAT_ON_AIR,
-  nextTry, spokenChoices,
+  alreadyAsked, carries, claudeMode, deskInstructions, isAbsolutePath, isAppMessage, keysForPeople, NO_CHAT_ON_AIR,
+  holdsBack, nextTry, spokenChoices,
 } from './register'
 
 // Spokenly's settings as its Linux app writes them (modes.v2), cut down to what the bridge reads.
@@ -97,4 +97,29 @@ test('words Claude did not take are offered again, five tries in all', async () 
   expect(nextTry(1, 1000)).toEqual({ tries: 2, at: 2500 })
   expect(nextTry(4, 0)).toEqual({ tries: 5, at: 1500 })
   expect(nextTry(5, 0)).toBe(undefined)
+})
+
+// 2026-11-22: a background build's news waited behind a question left open for hours; the person's dictation ended
+// the question and the news went first. While the words wait, what is not the person's is held back.
+const WORDS = 'Βοήθησέ με λίγο να καταλάβω και μη μου γράψεις τελείως αναλυτικά όλα τα πάντα.'
+
+test('while the words wait, the news of a background task, a message or a schedule is held back', async () => {
+  for (const kind of ['task-notification', 'peer', 'peer-send-message', 'scheduled-trigger', 'channel', 'unclassified']) {
+    expect(holdsBack(kind, false, true)).toBe(true)
+  }
+  expect(holdsBack('composer', false, true)).toBe(true)  // a note the desktop app writes by itself
+})
+
+test("the person's own words, another plugin's, and anything while no words wait go through", async () => {
+  expect(holdsBack('composer', true, true)).toBe(false)
+  expect(holdsBack('bridge', true, true)).toBe(false)  // from the phone through Remote Control
+  expect(holdsBack('plugin', false, true)).toBe(false)
+  expect(holdsBack('task-notification', false, false)).toBe(false)
+})
+
+test('the turn that carries the words is found, also with a second dictation queued with them', async () => {
+  expect(carries(WORDS, WORDS)).toBe(true)
+  expect(carries(`${WORDS}\n\nΚαι κάτι ακόμα.`, 'Και κάτι ακόμα.')).toBe(true)
+  expect(carries(`  ${WORDS.replace(/ /g, '\n')}  `, WORDS)).toBe(true)  // spacing is not compared
+  expect(carries('<task-notification>…</task-notification>', WORDS)).toBe(false)
 })

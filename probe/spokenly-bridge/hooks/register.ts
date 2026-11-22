@@ -20,7 +20,11 @@ import type { EngineInterface, Register } from 'claude-code'
 //
 // A voice message interrupts Claude: when one arrives while the main loop's
 // turn is running, that turn is stopped first (as the Stop button does), so
-// the message is read at once instead of waiting until Claude is done.
+// the message is read at once instead of waiting until Claude is done. What
+// was queued before the words (a background task's news, held back by an open
+// question with choices; another chat's message; a schedule) does not go
+// ahead of them: while they wait, it is held back, and sent right after them,
+// so Claude reads the person's words first and nothing is lost.
 //
 // Claude's voice: every text Claude shows in the chat (main loop only) of the
 // session on air is written as a .txt file into ~/.local/state/voice-bridge/speak/,
@@ -219,6 +223,42 @@ const MAX_FILES = 10
 const SUBMIT_TRIES = 5
 const SUBMIT_AGAIN_MS = 1500
 
+// The person's words go ahead of everything queued before them. Measured 2026-11-22: a question with choices stayed open
+// for hours, a background build's news waited behind it, the person's dictation ended the question, and the news went
+// first; the chat worked on it and asked again, and the words waited 1′52″, a second dictation with them. Stopping the
+// turn that went ahead does not help: the engine then leaves the words queued until some later turn ends (measured,
+// three ways). So while the person's words wait, a prompt that is not the person's is held back (dropped as it enters,
+// and sent again right after the words, as this bridge's message), and the words are sent once the engine is quiet:
+// a stopped turn's queue is drained within milliseconds, and words sent before that waited for good.
+const HOLD_BACK_MS = 120_000  // nothing is held back longer than this, words or not
+const SETTLE_MS = 400  // the engine is quiet: no prompt or turn for this long after a turn was stopped
+const SETTLE_MOST_MS = 3000  // and the words go at the latest this long after it was stopped
+export const HELD_BACK =
+  'Held back so that Claude reads your words first; it comes right after them.'
+// Where a prompt that is held back can come from: what the engine and other sessions queue, never the person, nor a
+// plugin (another plugin's words keep their own name).
+const HELD_ORIGINS: ReadonlySet<string> = new Set([
+  'task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay', 'channel', 'coordinator',
+  'observer', 'observer-activity', 'unclassified', 'slack-ping',
+])
+// How much of a text is compared: enough to tell one message from another.
+const MATCH_CHARS = 200
+
+const squeezed = (text: string) => text.replace(/\s+/g, ' ').trim()
+
+/** Whether a turn's text carries these words (as sent, or with other queued words around them). */
+export function carries(turnText: string, words: string): boolean {
+  const wanted = squeezed(words).slice(0, MATCH_CHARS)
+  return wanted !== '' && squeezed(turnText).includes(wanted)
+}
+
+/** Whether a prompt entering while the person's words wait is held back: one the engine or another session queued
+ *  (a background task's news, a message, a schedule), or one the desktop app writes by itself; never the person's. */
+export function holdsBack(originKind: string, isPersons: boolean, wordsWait: boolean): boolean {
+  if (!wordsWait || isPersons) return false
+  return HELD_ORIGINS.has(originKind) || PERSON_ORIGINS.has(originKind)  // the app's own notes come as typed
+}
+
 /** When words not taken on try `tries` are offered again (and which try that is), or undefined: no more tries. */
 export function nextTry(tries: number, now: number): { tries: number; at: number } | undefined {
   return tries < SUBMIT_TRIES ? { tries: tries + 1, at: now + SUBMIT_AGAIN_MS } : undefined
@@ -306,6 +346,14 @@ export const register: Register = on => {
   // The main loop's running turn, the one a voice message interrupts. A reload
   // starts with none, which is right: the engine reloads between turns.
   let runningTurnId: string | undefined
+  // The person's words sent and not yet begun, and when; how many turns were stopped ahead of them. The texts the
+  // person typed lately (in memory only, never written), so a turn of their own typing is never stopped.
+  const waitingWords: { text: string; at: number }[] = []
+  // Prompts held back while the words wait, in the order they came; and when the engine last did something.
+  const heldBack: string[] = []
+  let engineAt = 0
+  // Set at session.start: send what was held back, once no words wait.
+  let sendHeldBack: (() => void) | undefined
 
   // When the person last typed or spoke in this session (0: not yet), and where the last prompts came from.
   let lastUserAt = 0
@@ -353,11 +401,20 @@ export const register: Register = on => {
   let askQuestion = ''
   let saidAfterAsk = ''
 
+  // Words that never began are not waited for after HOLD_BACK_MS: what was held back for them goes on then.
+  const expireWords = () => {
+    const now = Date.now()
+    const before = waitingWords.length
+    for (let i = waitingWords.length - 1; i >= 0; i--) if (now - waitingWords[i]!.at > HOLD_BACK_MS) waitingWords.splice(i, 1)
+    if (before > 0 && waitingWords.length === 0) sendHeldBack?.()
+  }
+
   // Set at session.start: write this session's file now, and put this session on air now.
   let saveOwn: (() => Promise<void>) | undefined
   let takeAir: (() => void) | undefined
 
   on('prompt.submit', ($, e, next) => {
+    engineAt = Date.now()
     const isPersons =
       e.isMeta !== true &&
       (e.origin.kind === 'plugin'
@@ -371,6 +428,13 @@ export const register: Register = on => {
       isPersons,
     })
     if (promptNotes.length > PROMPT_NOTES) promptNotes.shift()
+    expireWords()
+    if (holdsBack(e.origin.kind, isPersons, waitingWords.length > 0)) {
+      heldBack.push(e.text)
+      $.ui.log(`Held back until the person's words are read: ${squeezed(e.text).slice(0, 60)}`, { to: 'debug' })
+      void saveOwn?.()
+      return { drop: HELD_BACK }
+    }
     if (isPersons) {
       lastUserAt = Date.now()
       takeAir?.()
@@ -419,11 +483,18 @@ export const register: Register = on => {
   })
 
   on('turn.start', ($, e, next) => {
-    if (e.agentId === undefined) runningTurnId = e.turnId
+    if (e.agentId !== undefined) return next(e)
+    runningTurnId = e.turnId
+    engineAt = Date.now()
+    // The person's words began: what was held back for them follows.
+    const before = waitingWords.length
+    for (let i = waitingWords.length - 1; i >= 0; i--) if (carries(e.text, waitingWords[i]!.text)) waitingWords.splice(i, 1)
+    if (before > 0 && waitingWords.length === 0) sendHeldBack?.()
     return next(e)
   })
 
   on('turn.complete', ($, e, next) => {
+    if (e.agentId === undefined) engineAt = Date.now()
     if (e.agentId === undefined && e.turnId === runningTurnId) runningTurnId = undefined
     if (e.agentId === undefined && askAtTheEnd !== undefined) {
       const repeated = askQuestion !== '' && alreadyAsked(askQuestion, saidAfterAsk)
@@ -674,8 +745,30 @@ export const register: Register = on => {
       // voice messages a second time).
       lastUserAt = Date.now()
       takeAir?.()
-      submitWords(text, what, 1)
+      if (interrupted) {
+        // A stopped turn: the engine drains its queue within milliseconds (what is held back meanwhile goes after the
+        // words); words sent before it is quiet again would wait in the queue for good.
+        wait(text)
+        const stoppedAt = Date.now()
+        const whenQuiet = () => {
+          const now = Date.now()
+          if (now - engineAt >= SETTLE_MS || now - stoppedAt >= SETTLE_MOST_MS) submitWords(text, what, 1)
+          else $.clock.after(SETTLE_MS, whenQuiet)
+        }
+        $.clock.after(SETTLE_MS, whenQuiet)
+      } else submitWords(text, what, 1)
       $.ui.toast(interrupted ? `Claude interrupted: ${what.toLowerCase()} sent.` : `${what} sent to Claude.`)
+    }
+
+    // The words wait from now: whatever is queued before them is held back until they begin.
+    const wait = (text: string) => {
+      if (!waitingWords.some(words => words.text === text)) waitingWords.push({ text, at: Date.now() })
+    }
+    // What was held back goes on, in its order, as this bridge's message (it is no longer the engine's to send).
+    sendHeldBack = () => {
+      for (const text of heldBack.splice(0)) {
+        $.prompt.submit({ text }).catch(error => $.ui.log(`Could not send what was held back: ${String(error)}`, { to: 'debug' }))
+      }
     }
 
     // A running turn is stopped, as the Stop button does, so the person's words come in. Whether there was one.
@@ -692,9 +785,14 @@ export const register: Register = on => {
     // Words not taken wait here for their next try, made by the poll below.
     let again: { text: string; what: string; tries: number; at: number } | undefined
     const submitWords = (text: string, what: string, tries: number) => {
+      // Waiting from before the call, which resolves only as their turn starts: what comes first is held back.
+      wait(text)
       $.prompt.submit({ text, asUser: true }).then(
         sent => {
           if (sent.drop === undefined) return
+          const index = waitingWords.findIndex(words => words.text === text)
+          if (index >= 0) waitingWords.splice(index, 1)
+          if (waitingWords.length === 0) sendHeldBack?.()
           const retry = nextTry(tries, Date.now())
           if (retry === undefined) {
             $.ui.toast(`${what} was not accepted by Claude.`)
@@ -856,6 +954,7 @@ export const register: Register = on => {
       // The first tick writes the file, and the folder with it, before the folder is read.
       if (Date.now() - lastSaved >= HEARTBEAT_MS) await saveOwn?.()
       setOnAir((await sessionOnAir()) === ownSession)
+      expireWords()
       await offerAgain()
       // Before the dictations: a computer without Spokenly has no History folder, and the phone still works.
       await readInbox().catch(error => $.ui.log(`Could not read the phone's requests: ${String(error)}`, { to: 'debug' }))
