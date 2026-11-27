@@ -7,8 +7,10 @@
     mechanic put LOCAL REMOTE | get REMOTE LOCAL
     mechanic end
 
-Talks to the running Voice Console on its socket; the console passes it on, through the phone, to the helper on the
-friend's computer. Standard library only: it runs from anywhere, with any Python 3.10 or newer."""
+Talks to the running Voice Console: on Linux on its Unix socket; on Windows, whose Python has no Unix sockets, on a
+port of this computer with a key, both in the console's settings folder (mechanic.CLI_FILE). The console passes it
+on, through the phone, to the helper on the friend's computer. Standard library only: it runs from anywhere, with any
+Python 3.10 or newer."""
 
 from __future__ import annotations
 
@@ -20,25 +22,51 @@ import sys
 from pathlib import Path
 
 SOCKET_NAME = "mechanic.sock"
+CLI_FILE = "mechanic-command.json"  # as mechanic.CLI_FILE
+NOT_RUNNING = ("Voice Console is not running, or its Phone switch is off: Claude Mechanic goes through the phone "
+               "link.")
 
 
 def config_folder() -> Path:
-    """The console's settings folder, as phone.py finds it."""
+    """The console's settings folder, as phone.py finds it: VOICE_CONSOLE_CONFIG if set; else %APPDATA%\\VoiceConsole
+    on Windows, ~/.config/voice-console (XDG_CONFIG_HOME) on Linux."""
     if os.environ.get("VOICE_CONSOLE_CONFIG"):
         return Path(os.environ["VOICE_CONSOLE_CONFIG"])
+    if sys.platform.startswith("win"):
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "VoiceConsole"
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "voice-console"
 
 
-def call(request: dict, seconds: float | None) -> dict:
-    path = config_folder() / SOCKET_NAME
-    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+def unix_socket() -> bool:
+    """As mechanic.unix_socket(): Linux, a Unix socket; Windows, a port with a key."""
+    return not sys.platform.startswith("win") and hasattr(socket, "AF_UNIX")
+
+
+def _connect() -> tuple[socket.socket, dict] | None:
+    """A connection to the console, and what each request must carry on it; None when no console answers."""
+    if unix_socket():
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            connection.settimeout(10)
+            connection.connect(str(config_folder() / SOCKET_NAME))
+        except OSError:
+            connection.close()
+            return None
+        return connection, {}
     try:
-        connection.settimeout(10)
-        connection.connect(str(path))
-    except OSError:
-        connection.close()
-        return {"ok": False, "error": "Voice Console is not running, or its Phone switch is off: Claude Mechanic "
-                                      "goes through the phone link."}
+        found = json.loads((config_folder() / CLI_FILE).read_text(encoding="utf-8"))
+        port, key = int(found["port"]), str(found["key"])
+        return socket.create_connection(("127.0.0.1", port), timeout=10), {"key": key}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def call(request: dict, seconds: float | None) -> dict:
+    found = _connect()
+    if found is None:
+        return {"ok": False, "error": NOT_RUNNING}
+    connection, carried = found
+    request = {**request, **carried}
     with connection:
         connection.settimeout(seconds)
         connection.sendall((json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8"))

@@ -114,8 +114,9 @@ class MicCheck:
                 return
             samples = array.array("h", data[: len(data) // 2 * 2])
             loudness = level(array.array("d", (s / 32768 for s in samples)))
-            with self._lock:
-                self._loudest = max(self._loudest, loudness)
+            with self._lock:  # a reading finished after stop() is the microphone before: it never counts
+                if self._process is process:
+                    self._loudest = max(self._loudest, loudness)
 
     def take(self) -> float:
         """The loudest since the last take, 0-1."""
@@ -124,7 +125,9 @@ class MicCheck:
         return loudest
 
     def stop(self) -> None:
-        process, self._process = self._process, None
+        with self._lock:
+            process, self._process = self._process, None
+            self._loudest = 0.0
         if process is not None and process.poll() is None:
             process.terminate()
             try:

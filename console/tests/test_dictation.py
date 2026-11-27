@@ -5,6 +5,7 @@ import array
 import io
 import json
 import math
+import sys
 import tempfile
 import threading
 import unittest
@@ -106,6 +107,7 @@ class Record(unittest.TestCase):
         self.assertEqual(d.start("el-GR"), "The microphone could not be opened: No such file or directory")
         self.assertFalse(d.recording)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "pw-record and its PipeWire node name: Linux (Windows: test_on_windows_the_consoles_own_recorder_gives_the_same_sound)")
     def test_the_recorder_is_named_so_the_voice_falls_silent(self):
         command = dictation.recorder_command()
         self.assertEqual(command[:9], ["pw-record", "--raw", "--format", "s16", "--rate", "16000", "--channels", "1",

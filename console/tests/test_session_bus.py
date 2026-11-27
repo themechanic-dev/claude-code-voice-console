@@ -4,6 +4,7 @@ as the specification asks, and calls and signals over a made-up bus on a socket 
 import socket
 import struct
 import threading
+import sys
 import unittest
 
 from voice_console import session_bus
@@ -110,6 +111,7 @@ class FakeDaemon:
                                           (0, {"session_handle": Variant("o", "/a/session")})))
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "the session bus (D-Bus): Linux, where the console uses it")
 class Calls(unittest.TestCase):
     def test_calls_wait_for_their_answer_and_signals_reach_the_handlers(self):
         ours, theirs = socket.socketpair()

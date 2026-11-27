@@ -136,9 +136,9 @@ class MenuButton(QToolButton):
 
 
 class WheelGuard(QObject):
-    """The mouse wheel over a list or a slider of Settings or the welcome scrolls the page (`scroll`, when there is
-    one), never the choice: a list changes with a click only (asked for 2026-11-02, after the wheel scrolling down
-    Settings changed the choices it passed over)."""
+    """The mouse wheel over a list or a slider of Settings, the welcome or the console's mixer scrolls the page
+    (`scroll`, when there is one), never the choice: a list changes with a click only (asked for 2026-11-02, after the
+    wheel scrolling down Settings changed the choices it passed over)."""
 
     def __init__(self, parent: QObject, scroll=None):
         super().__init__(parent)

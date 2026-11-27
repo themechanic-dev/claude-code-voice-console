@@ -2,7 +2,8 @@
 ; repository is (console\, voice\, probe\spokenly-bridge: the bridge finds the voice two folders up), with Python 3.12
 ; of its own (python\, the embeddable one, its packages inside), Node.js for Claude's voice (node\, put on the PATH, where
 ; the voice bridge looks for it), the Visual C++ runtime its packages need, a Start menu entry and a firewall rule that
-; lets the phone in on a private network. The parts outside it (the voice bridge in the Claude app, GStreamer, the
+; lets the phone in, on private and public networks alike (Windows 11 often calls a home Wi-Fi public; only a paired phone
+; gets in, over TLS). The parts outside it (the voice bridge in the Claude app, GStreamer, the
 ; windows helper…) are put in place by the console's own setup window, the first time it opens.
 
 #ifndef AppVersion
@@ -65,16 +66,27 @@ Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; S
   Flags: waituntilterminated; Check: NeedsVCRuntime
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Voice Console"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; \
-  Parameters: "advfirewall firewall add rule name=""Voice Console"" dir=in action=allow program=""{app}\python\pythonw.exe"" enable=yes profile=private"; \
-  StatusMsg: "Letting your phone in, on private networks…"; Flags: runhidden
+  Parameters: "advfirewall firewall add rule name=""Voice Console"" dir=in action=allow program=""{app}\python\pythonw.exe"" enable=yes profile=private,public"; \
+  StatusMsg: "Letting your phone in…"; Flags: runhidden
 Filename: "{app}\python\pythonw.exe"; Parameters: "-m voice_console"; WorkingDir: "{app}\console"; \
   Description: "Open Voice Console"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [UninstallRun]
+; The console (and its microphone helper) running from this folder is closed first: CloseApplications is Setup's only,
+; and an uninstall with the console open left its Python behind, "Some elements could not be removed" (measured
+; 2026-11-27, 0.46.1's test). Asked to close first, so that it puts the other sounds' volumes back; then ended.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$ours = {{ Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -like '{app}\python\*' } }; & $ours | ForEach-Object {{ taskkill.exe /PID $_.ProcessId | Out-Null }; Start-Sleep -Seconds 4; & $ours | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }"""; \
+  Flags: runhidden waituntilterminated; RunOnceId: "VoiceConsoleClose"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Voice Console"""; Flags: runhidden; \
   RunOnceId: "VoiceConsoleFirewall"
 
 [UninstallDelete]
+; The commands the console put on the person's PATH (`vcdesk`, Claude Mechanic's `mechanic`): they would point at the
+; Python just removed.
+Type: files; Name: "{localappdata}\Microsoft\WindowsApps\vcdesk.cmd"
+Type: files; Name: "{localappdata}\Microsoft\WindowsApps\mechanic"
+Type: files; Name: "{localappdata}\Microsoft\WindowsApps\mechanic.cmd"
 ; What Python wrote beside the app while it ran.
 Type: filesandordirs; Name: "{app}\console"
 Type: filesandordirs; Name: "{app}\python"

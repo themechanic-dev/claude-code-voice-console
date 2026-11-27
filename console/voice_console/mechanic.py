@@ -48,8 +48,9 @@ Helper ↔ console, inside TLS, one JSON object per line (UTF-8):
     helper → console:        {"id", "ok": true, …} or {"id", "ok": false, "error"}; {"event": "closing"} when the
                              friend closed its window.
 
-Claude ↔ console: the `mechanic` command (mechanic_cli.py), on a Unix socket only this user can open, one JSON object
-per line each way, one request a connection. Every command is written down in the visit's folder, in the Claude
+Claude ↔ console: the `mechanic` command (mechanic_cli.py), one JSON object per line each way, one request a
+connection: on Linux a Unix socket only this user can open; on Windows, whose Python has no Unix sockets, a port on
+127.0.0.1 with a key, both in CLI_FILE in the person's own settings folder (new each time the console starts). Every command is written down in the visit's folder, in the Claude
 Mechanic folder's visits/, with its screenshots.
 
 Runs on the phone link's asyncio loop (phone.py); nothing here touches Qt. The window asks take_greeting() for the
@@ -85,6 +86,7 @@ LINUX_HELPER_NAME = "start-claude-mechanic.py"
 LINUX_HELPER_TEMPLATE = Path(__file__).with_name("mechanic_helper.py")
 SOCKET_NAME = "mechanic.sock"
 KEY_FILE = "mechanic.json"
+CLI_FILE = "mechanic-command.json"  # Windows: the port and key the `mechanic` command reaches the console with
 PIECE = 32 * 1024  # bytes of a helper's connection in one message to the phone
 LINE_LIMIT = 64 << 20  # bytes of one line from the helper (a screenshot, in base64)
 HELLO_SECONDS = 15.0
@@ -170,6 +172,12 @@ def linux_helper_text(key: str, fingerprint: str, version: str = __version__) ->
     return _helper_from(LINUX_HELPER_TEMPLATE, key, fingerprint, version)
 
 
+def unix_socket(platform: str = sys.platform) -> bool:
+    """Whether the `mechanic` command reaches the console on a Unix socket (Linux), or on a port with a key (Windows).
+    mechanic_cli.unix_socket() answers the same."""
+    return not platform.startswith("win") and hasattr(asyncio, "start_unix_server")
+
+
 def _write_private(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -195,6 +203,7 @@ class Session:
     sequence: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one command at a time
     closed: bool = False
+    shot_size: tuple[int, int] | None = None  # the last screenshot's width and height: what a click's x, y are in
 
     async def command(self, op: str, seconds: float, **fields) -> dict:
         """Sends one command and waits for its answer: {"ok": true, …} or {"ok": false, "error"}."""
@@ -208,7 +217,10 @@ class Session:
             await self.writer.drain()
             return await asyncio.wait_for(answer, seconds)
         except TimeoutError:
-            return {"ok": False, "error": f"The computer did not answer within {int(seconds)} s."}
+            # The helpers do one command at a time and cannot be told to drop one: it may still run there.
+            return {"ok": False, "error": f"The computer did not answer within {int(seconds)} s. The command may still "
+                                          "run there: look (mechanic shot, or a short command) before sending it "
+                                          "again."}
         except (ConnectionError, OSError):
             return {"ok": False, "error": "The connection to the computer dropped."}
         finally:
@@ -243,6 +255,7 @@ class Mechanic:
         self.clock = clock
         self.ask_seconds = ask_seconds
         self.socket_path = socket_path if socket_path is not None else config / SOCKET_NAME
+        self.cli_file = config / CLI_FILE
         self.launcher = launcher
         self._lock = threading.Lock()  # guards the greeting, read by the window's thread
         self._greeting: str | None = None
@@ -256,6 +269,7 @@ class Mechanic:
         self._last = ""
         self._server = None
         self._cli_server = None
+        self._cli_key: str | None = None  # Windows: what the `mechanic` command must bring
         self._port = 0
         self._tasks: set[asyncio.Task] = set()
 
@@ -299,12 +313,21 @@ class Mechanic:
             await asyncio.to_thread(self.prepare)
         except OSError as error:
             log.warning("could not prepare the Claude Mechanic folder: %s", error)
-        if hasattr(asyncio, "start_unix_server") and not sys.platform.startswith("win"):
+        if unix_socket():
             try:
                 self.socket_path.unlink(missing_ok=True)
                 self._cli_server = await asyncio.start_unix_server(self._cli, path=str(self.socket_path),
                                                                    limit=1 << 20)
                 os.chmod(self.socket_path, 0o600)
+            except OSError as error:
+                log.warning("the mechanic command cannot reach the console: %s", error)
+        else:  # Windows (until 0.46.1 the command had no way in there at all)
+            try:
+                key = secrets.token_urlsafe(32)
+                self._cli_server = await asyncio.start_server(self._cli, "127.0.0.1", 0, limit=1 << 20)
+                port = self._cli_server.sockets[0].getsockname()[1]
+                _write_private(self.cli_file, json.dumps({"port": port, "key": key}).encode("utf-8"))
+                self._cli_key = key
             except OSError as error:
                 log.warning("the mechanic command cannot reach the console: %s", error)
         log.info("Claude Mechanic ready (helpers on 127.0.0.1:%s)", self._port)
@@ -317,8 +340,9 @@ class Mechanic:
             if server is not None:
                 server.close()
         if self._cli_server is not None:
-            self.socket_path.unlink(missing_ok=True)
+            (self.socket_path if self._cli_key is None else self.cli_file).unlink(missing_ok=True)
         self._server = self._cli_server = None
+        self._cli_key = None
 
     def prepare(self) -> None:
         """The Claude Mechanic folder, where its chat lives: its CLAUDE.md, the permission for the `mechanic` command,
@@ -617,7 +641,13 @@ class Mechanic:
     async def _cli(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             request = json.loads(await reader.readline())
-            answer = await self.serve(request if isinstance(request, dict) else {})
+            request = request if isinstance(request, dict) else {}
+            key = request.pop("key", None)
+            if self._cli_key is not None and not (isinstance(key, str) and hmac.compare_digest(key, self._cli_key)):
+                answer = {"ok": False, "error": "Not this console's key: run the mechanic command on this computer, "
+                                                "as this user."}
+            else:
+                answer = await self.serve(request)
         except (ValueError, ConnectionError, OSError, asyncio.LimitOverrunError):
             answer = {"ok": False, "error": "The request was not understood."}
         except Exception as error:  # noqa: BLE001 — Claude hears what went wrong; the console goes on
@@ -686,6 +716,12 @@ class Mechanic:
             x, y = request.get("x"), request.get("y")
             if not all(isinstance(v, int) and not isinstance(v, bool) for v in (x, y)):
                 return {"ok": False, "error": "A click needs x and y in whole pixels of the screenshot."}
+            size = session.shot_size
+            if x < 0 or y < 0 or (size is not None and (x >= size[0] or y >= size[1])):
+                # Before 0.46.1 the helpers clicked nowhere and said "Done".
+                within = f" (it is {size[0]} × {size[1]})" if size is not None else ""
+                return {"ok": False, "error": f"{x}, {y} is outside the last screenshot{within}: nothing was "
+                                              "clicked."}
             button = request.get("button") if request.get("button") in ("left", "right", "middle") else "left"
             return await session.command("click", 30, x=x, y=y, button=button, double=request.get("double") is True)
         if op in ("type", "keys"):
@@ -708,6 +744,9 @@ class Mechanic:
         visit = self._visit
         if visit is None:
             return {"ok": False, "error": "The visit ended."}
+        width, height = answer.get("width"), answer.get("height")
+        if all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in (width, height)):
+            session.shot_size = (width, height)
         visit.shots += 1
         path = visit.folder / "shots" / f"{visit.shots:03d} {datetime.fromtimestamp(self.clock()):%H.%M.%S}.png"
         await asyncio.to_thread(_save, path, data)
@@ -877,33 +916,62 @@ def prepare_home(home: Path) -> None:
         settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 
 
-def default_launcher() -> Path | None:
-    """Where the `mechanic` command goes: ~/.local/bin on Linux, which the desktop's shells have on their PATH."""
-    if sys.platform.startswith("win"):
-        return None
+def default_launcher(env=os.environ, platform: str = sys.platform) -> Path | None:
+    """Where the `mechanic` command goes: ~/.local/bin on Linux, which the desktop's shells have on their PATH. Windows:
+    the person's own WindowsApps folder, on every user's PATH (as the `vcdesk` command, windows_helper.py): `mechanic`
+    for Claude Code's Git Bash, and mechanic.cmd beside it for PowerShell and cmd."""
+    if platform.startswith("win"):
+        local = env.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local) / "Microsoft" / "WindowsApps" / "mechanic"
     return Path.home() / ".local" / "bin" / "mechanic"
 
 
-def launcher_text() -> str:
+def _python(platform: str = sys.platform, executable: str = sys.executable) -> str:
+    """The console's Python, with a console of its own on Windows (python.exe, not pythonw.exe: answers are printed)."""
+    if platform.startswith("win") and executable.lower().endswith("pythonw.exe"):
+        return executable[: -len("pythonw.exe")] + "python.exe"
+    return executable
+
+
+def launcher_text(platform: str = sys.platform, executable: str = sys.executable) -> str:
+    script = str(Path(__file__).with_name("mechanic_cli.py").resolve())
+    head = "#!/bin/sh\n# Claude Mechanic's command, put here by Voice Console. It talks to the running console.\n"
+    if platform.startswith("win"):
+        # Git Bash: a path given to the command stays as written (/home/… on a friend's Linux is not a path here), and
+        # the arguments go to Python as they are, past no cmd.exe (PowerShell's | " % stay whole).
+        return (head + "export MSYS_NO_PATHCONV=1\n"
+                f"exec {_quote(_python(platform, executable).replace(chr(92), '/'))} -I "
+                f"{_quote(script.replace(chr(92), '/'))} \"$@\"\n")
+    return head + f"exec {_quote(executable)} -I {_quote(script)} \"$@\"\n"
+
+
+def cmd_launcher_text(platform: str = sys.platform, executable: str = sys.executable) -> str:
+    """mechanic.cmd, for PowerShell and cmd on Windows."""
     script = Path(__file__).with_name("mechanic_cli.py").resolve()
-    return ("#!/bin/sh\n# Claude Mechanic's command, put here by Voice Console. It talks to the running console.\n"
-            f"exec {_quote(sys.executable)} -I {_quote(str(script))} \"$@\"\n")
+    return ("@echo off\r\nrem Claude Mechanic's command, put here by Voice Console. It talks to the running console.\r\n"
+            f"\"{_python(platform, executable)}\" -I \"{script}\" %*\r\n")
 
 
 def _quote(text: str) -> str:
     return "'" + text.replace("'", "'\"'\"'") + "'"
 
 
-def put_launcher(path: Path) -> None:
-    text = launcher_text()
+def put_launcher(path: Path, platform: str = sys.platform) -> None:
+    """The `mechanic` command at `path`; on Windows mechanic.cmd beside it too."""
+    _put(path, launcher_text(platform))
+    if platform.startswith("win"):
+        _put(path.with_name(path.name + ".cmd"), cmd_launcher_text(platform))
+
+
+def _put(path: Path, text: str) -> None:
     try:
-        if path.read_text(encoding="utf-8") == text:
+        if path.read_bytes() == text.encode("utf-8"):
             return
     except OSError:
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_bytes(text.encode("utf-8"))  # as written: Git Bash wants \n, cmd \r\n, each once
     tmp.chmod(tmp.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     os.replace(tmp, path)
 

@@ -2,6 +2,7 @@
 ticked ones one after the other (setup_window.py). Nothing of this computer's is touched: Claude Code's settings, the
 downloads and the system's packages are the tests' own."""
 
+import atexit
 import hashlib
 import io
 import json
@@ -12,6 +13,7 @@ from pathlib import Path
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 _CONFIG = tempfile.TemporaryDirectory()
+atexit.register(_CONFIG.cleanup)  # gone with the tests, not left to the interpreter's end
 os.environ["VOICE_CONSOLE_CONFIG"] = _CONFIG.name
 
 from PySide6.QtWidgets import QApplication  # noqa: E402

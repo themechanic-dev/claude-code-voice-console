@@ -1,6 +1,7 @@
 """The phone link, with a made-up phone on this computer: the switch, pairing, the keys, what a phone is told, and that
 nothing gets in without being paired. Listens on 127.0.0.1 only, on a port the system picks."""
 
+import atexit
 import base64
 import hashlib
 import json
@@ -26,9 +27,11 @@ phone.INBOX_POLL = 0.02
 phone.VOICE_POLL = 0.02
 # A link made without an inbox of its own never reaches the real bridge's folder.
 _STATE = tempfile.TemporaryDirectory()
+atexit.register(_STATE.cleanup)  # gone with the tests, not left to the interpreter's end
 os.environ["VOICE_BRIDGE_STATE"] = _STATE.name
 # Nor the person's own Received folder.
 _RECEIVED = tempfile.TemporaryDirectory()
+atexit.register(_RECEIVED.cleanup)  # gone with the tests, not left to the interpreter's end
 os.environ["VOICE_CONSOLE_RECEIVED"] = _RECEIVED.name
 
 

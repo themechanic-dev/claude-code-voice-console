@@ -1,6 +1,7 @@
 """The microphones' volumes, with a made-up wpctl and made-up PipeWire nodes: read, set, the default one, and a
 microphone that is not there."""
 
+import sys
 import unittest
 
 from voice_console import mic_volume
@@ -20,6 +21,7 @@ class Wpctl:
         return self.answers.get(arguments[0])
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "wpctl: Linux (Windows: OnWindows)")
 class Volumes(unittest.TestCase):
     def test_read_on_the_desktops_scale(self):
         wpctl = Wpctl({"get-volume": "Volume: 0.71\n"})

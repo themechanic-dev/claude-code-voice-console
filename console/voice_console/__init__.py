@@ -2,4 +2,4 @@
 phone. Reads what the voice bridge (the mod inside Claude) writes; touches nothing of Claude's own."""
 
 APP_NAME = "Voice Console"
-__version__ = "0.46.0"
+__version__ = "0.46.1"

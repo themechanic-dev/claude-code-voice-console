@@ -1,6 +1,7 @@
 """The window, driven without a screen (Qt's offscreen platform) against session files in a temporary folder.
 Needs PySide6 (.venv)."""
 
+import atexit
 import contextlib
 import gc
 import json
@@ -13,16 +14,20 @@ from pathlib import Path
 os.environ["QT_QPA_PLATFORM"] = "offscreen"  # never a real window, whatever the desktop says
 # The console's own settings (the rain switch…) go to a folder of the tests, never the real one.
 _CONFIG = tempfile.TemporaryDirectory()
+atexit.register(_CONFIG.cleanup)  # gone with the tests, not left to the interpreter's end
 os.environ["VOICE_CONSOLE_CONFIG"] = _CONFIG.name
 # The Claude app's chat records too: a window made without a catalog of its own reads an empty folder, never the real.
 _APP = tempfile.TemporaryDirectory()
+atexit.register(_APP.cleanup)  # gone with the tests, not left to the interpreter's end
 os.environ["XDG_CONFIG_HOME"] = _APP.name
 os.environ["APPDATA"] = _APP.name
 # And Claude Code's transcripts: the conversation window reads a folder of the tests.
 _CLAUDE = tempfile.TemporaryDirectory()
+atexit.register(_CLAUDE.cleanup)  # gone with the tests, not left to the interpreter's end
 os.environ["CLAUDE_CONFIG_DIR"] = _CLAUDE.name
 # And the files the person sends Claude: never the real Received folder.
 _RECEIVED = tempfile.TemporaryDirectory()
+atexit.register(_RECEIVED.cleanup)  # gone with the tests, not left to the interpreter's end
 os.environ["VOICE_CONSOLE_RECEIVED"] = _RECEIVED.name
 
 from PySide6.QtCore import QEvent, QPoint, Qt  # noqa: E402
@@ -629,7 +634,9 @@ class Window(unittest.TestCase):
             control.released.emit()  # said to come up at once: a tap, so it goes on recording
             self.assertTrue(control.recording)
             self.assertEqual(control.note.text(), "Listening… press the key again to send.")
-            control._down_at -= dictation_ui.HOLD_LEAST  # held long enough
+            # Held long enough. A little more than HOLD_LEAST: Windows' clock moves in 15.6 ms steps, and with no step
+            # between down and up, now - (down - 0.6) came out 0.5999… (measured 2026-11-27 on VM 100).
+            control._down_at -= dictation_ui.HOLD_LEAST + 0.05
             control.released.emit()
             self.assertFalse(control.recording)
             control.finished.emit("Good evening Claude", "")
@@ -1381,6 +1388,47 @@ class Window(unittest.TestCase):
             window.voice_slider.setValue(40)
             window.close()  # a change still waiting is written on closing
             self.assertEqual(json.loads((self.folder / "mixer.json").read_text())["claudeVoice"], 40)
+
+    def test_the_wheel_over_the_mixer_scrolls_the_page_and_moves_no_volume(self):
+        """Scrolling the console with the wheel passes over the mixer: it scrolls on, as in Settings, and no volume
+        moves, the system's microphone least of all (seen 2026-11-27: Microphone 67 → 37 %). A click still moves one."""
+        from unittest import mock
+        from PySide6.QtCore import QPoint, QPointF
+        from PySide6.QtGui import QWheelEvent
+        from voice_console import mic_volume
+        razer = "alsa_input.usb-Razer-00.mono-fallback"
+        writes = []
+        with mock.patch.object(window_module.mic_volume, "available", lambda: True), \
+                mock.patch.object(window_module.mic_volume, "default_microphone", lambda: razer), \
+                mock.patch.object(window_module.mic_volume, "read_level",
+                                  lambda name, nodes=None: mic_volume.Level(67, False)), \
+                mock.patch.object(window_module.mic_volume, "write_level",
+                                  lambda name, percent: writes.append((name, percent)) or True), \
+                mock.patch.object(window_module, "list_nodes", lambda: []), \
+                mock.patch.object(window_module, "microphones", lambda: [Microphone(razer, "Razer")]):
+            window = MainWindow(self.folder)
+            window._mic_look.stop()
+            window.resize(window.width(), 300)  # short: the page scrolls
+            window.show()
+            QApplication.instance().processEvents()
+            self.assertGreater(window.scroll.verticalScrollBar().maximum(), 0)
+            microphone = window.mic_rows[0][3]
+            voice = window.voice_slider.value()
+            for slider in (window.voice_slider, microphone):
+                for steps in (-120, 120, -120):
+                    wheel = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, steps),
+                                        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                        Qt.ScrollPhase.NoScrollPhase, False)
+                    QApplication.sendEvent(slider, wheel)
+            self.assertEqual(window.voice_slider.value(), voice)
+            self.assertEqual(microphone.value(), 67)
+            self.assertGreater(window.scroll.verticalScrollBar().value(), 0)  # the page moved instead
+            QApplication.instance().processEvents()
+            self.assertEqual(writes, [])
+            self.assertFalse(window._volume_timer.isActive())
+            microphone.setValue(55)  # a click or the keys still move it
+            self.assertTrue(self.wait_until(lambda: writes == [(razer, 55)]))
+            window.close()
 
     def test_mixer_says_when_the_volume_cannot_be_saved(self):
         (self.folder / "mixer.json").mkdir()  # a folder where the file should be: the write fails

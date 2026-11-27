@@ -51,7 +51,7 @@ from voice_console.settings import SettingsDialog
 from voice_console.voice_route import COMPUTER, PHONE, heard_from
 from voice_console.setup_window import SetupWindow
 from voice_console.welcome import WelcomeWindow
-from voice_console.widgets import MenuButton, dot, heading, over_video, ring, switch_row, when
+from voice_console.widgets import MenuButton, WheelGuard, dot, heading, over_video, ring, switch_row, when
 
 log = logging.getLogger(__name__)
 
@@ -542,6 +542,9 @@ class MainWindow(QMainWindow):
         mixer_grid.setHorizontalSpacing(12)
         mixer_grid.setVerticalSpacing(10)
         mixer_grid.setColumnStretch(1, 1)
+        # The wheel over a slider scrolls the page, as in Settings: scrolling past the mixer changed the voices' and the
+        # system's microphone volume (seen 2026-11-27 in a test: Microphone 67 → 37 %). A click or the keys move one.
+        self.wheel_guard = WheelGuard(self)
         self.voice_slider, self.voice_value = self._mixer_row(
             mixer_grid, 0, "Claude's voice", read_voice_percent(folder),
             "The volume of Claude's voice only. Every other sound stays as it is.")
@@ -658,6 +661,7 @@ class MainWindow(QMainWindow):
         scroll.setWidget(root)
         self.page = root
         self.scroll = scroll
+        self.wheel_guard.scroll = scroll
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1086,11 +1090,12 @@ class MainWindow(QMainWindow):
             self.backdrop.sync()  # minimized: the background rests
             log.info("window: %s", self._shape())
 
-    @staticmethod
-    def _mixer_row(grid: QGridLayout, row: int, name: str, value: int, tip: str) -> tuple[QSlider, QLabel]:
-        """A slider of the mixer, 0-100 %, with its name and its value."""
+    def _mixer_row(self, grid: QGridLayout, row: int, name: str, value: int, tip: str) -> tuple[QSlider, QLabel]:
+        """A slider of the mixer, 0-100 %, with its name and its value; the wheel over it scrolls the page."""
         grid.addWidget(QLabel(name), row, 0)
         slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # the wheel never gives it the keys either
+        slider.installEventFilter(self.wheel_guard)
         slider.setRange(0, 100)
         slider.setSingleStep(1)
         slider.setPageStep(10)

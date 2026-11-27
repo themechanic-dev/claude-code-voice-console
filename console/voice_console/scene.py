@@ -403,22 +403,40 @@ def place_question(choices: tuple, room: QRectF, height: float) -> QuestionPlace
 
 
 def first_words(keys: str = DEFAULT_KEYS, subtitles: bool = False, shelves: bool = True,
-                panels: bool = True) -> list[tuple[str, str]]:
-    """The lines of the card of the first time, each with its heading: what this stage has, as it is set now."""
-    apps = ("the shelves at the sides open your apps, + adds one, and Claude opens them when you ask" if shelves
-            else "Claude opens your apps when you ask")
+                panels: bool = True, windows: bool = True) -> list[tuple[str, str]]:
+    """The lines of the card of the first time, each with its heading: what this stage has, as it is set now.
+    `windows`: whether the console can place the desktop's windows (Windows itself, or GNOME with the console's
+    extension running): without it the windows are not dealt, Claude does not open apps, and leaving closes none, so
+    the card does not say they do."""
+    if windows:
+        apps = ("the shelves at the sides open your apps, + adds one, and Claude opens them when you ask" if shelves
+                else "Claude opens your apps when you ask")
+    else:
+        apps = "the shelves at the sides open your apps, and + adds one" if shelves else "open your apps as usual"
     deal = dict(KEYS)[keys].replace(" ", "\u00a0")  # the keys' name stays whole on one line
     lines = [("Talk", "Press your dictation key or say “Hey Jarvis”, then talk. The bar at the bottom shows whose "
                       "voice it is: yours in blue, Claude's in green."),
              ("Subtitles", "What Claude says moves along the top as it is said." if subtitles
               else "Turn on Subtitles in ☰ → Settings to read what Claude says along the top."),
-             ("Apps", f"Browse and work right over the stage: {apps}."),
-             ("Windows", f"They open in the middle and stay in front. With several open, {deal} deal them like cards.")]
+             ("Apps", f"Browse and work right over the stage: {apps}.")]
+    if windows:
+        lines.append(("Windows", f"They open in the middle and stay in front. With several open, {deal} deal them "
+                                 "like cards."))
     if shelves or panels:
         lines.append(("Your layout", "Rest the pointer on a panel or a shelf and click its pencil ✎: drag it "
                                      "anywhere, or size it by its corner."))
-    lines.append(("Leaving", "Esc or F11 brings the console back and closes the apps opened here."))
+    lines.append(("Leaving", "Esc or F11 brings the console back and closes the apps opened here." if windows
+                  else "Esc or F11 brings the console back."))
     return lines
+
+
+def places_windows() -> bool:
+    """Whether the console can place the desktop's windows now: on Windows always (in this process); on Linux when the
+    console's GNOME extension answers."""
+    if sys.platform.startswith("win"):
+        return True
+    from voice_console import windows_helper
+    return windows_helper.running_version() is not None
 
 
 def _wrapped_height(font: QFont, width: float, flags: int, words: str) -> float:
@@ -1731,7 +1749,7 @@ def make_scene(leave, state: SceneState, settings: dict, background: str):
     actions = stage_actions.StageActions(settings, state.save, view, apps, theme)
     first_lines = None
     if settings.get("firstWordsRead") is not True:
-        first_lines = first_words(actions.keys, subtitles_on(settings), bool(apps), bool(wanted))
+        first_lines = first_words(actions.keys, subtitles_on(settings), bool(apps), bool(wanted), places_windows())
     return SceneWindow(leave, state, video if video_decoder else None, video_decoder, loop_kind,
                        bar_room(chosen_bar(settings)), subtitles=subtitles_on(settings),
                        bar_size=chosen_size(settings, "barSize"), subtitle_size=chosen_size(settings, "subtitleSize"),

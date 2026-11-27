@@ -1,11 +1,13 @@
 """The welcome tour without a screen: shown once, its six steps, what it checks (the Claude app, the bridge, the chats),
 and that each choice lands where Settings keeps it. Needs PySide6 (.venv)."""
 
+import atexit
 import io
 import json
 import os
 import struct
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -13,12 +15,15 @@ from unittest import mock
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"  # never a real window, whatever the desktop says
 _CONFIG = tempfile.TemporaryDirectory()  # the console's own settings: never the real ones
+atexit.register(_CONFIG.cleanup)  # gone with the tests, not left to the interpreter's end
 os.environ["VOICE_CONSOLE_CONFIG"] = _CONFIG.name
 _APP = tempfile.TemporaryDirectory()  # the Claude app's chat records: an empty folder of the tests
+atexit.register(_APP.cleanup)  # gone with the tests, not left to the interpreter's end
 os.environ["XDG_CONFIG_HOME"] = _APP.name
 os.environ["APPDATA"] = _APP.name
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests.test_wake import records_on  # noqa: E402
 
 from voice_console import welcome as welcome_module  # noqa: E402
 from voice_console import window as window_module  # noqa: E402
@@ -251,8 +256,35 @@ class Microphone(unittest.TestCase):
             loudest = check.take()
             time.sleep(0.01)
         self.assertGreater(loudest, 0.8)
-        self.assertEqual(commands[0][:3], ["pw-record", "--target", "alsa_input.usb-mic"])
+        self.assertEqual(records_on(commands[0]), "alsa_input.usb-mic")  # pw-record on Linux, capture.py on Windows
         check.stop()
+        self.assertEqual(check.take(), 0.0)
+
+    def test_a_reading_finished_after_stop_never_counts(self):
+        """Another microphone chosen in the voice step stops the check on the one before; a reading of it still under
+        way then (a slow computer) must not show as the new one's loudness. Before 0.46.1 it did, once (measured
+        2026-11-27 with the tests run slowly: 0.90 instead of 0)."""
+        loud = struct.pack("<1200h", *([16000, -16000] * 600))
+        reading, stopped = threading.Event(), threading.Event()
+
+        class Late:
+            def read(self, size):
+                reading.set()
+                stopped.wait(5)  # the reading is still under way when the check stops
+                return loud
+
+        class Recorder:
+            stdout = Late()
+
+            def poll(self):
+                return 0
+
+        check = MicCheck(spawn=lambda command: Recorder())
+        check.start("alsa_input.usb-mic")
+        self.assertTrue(reading.wait(5))
+        check.stop()
+        stopped.set()
+        time.sleep(0.2)  # the reader ends its reading, and goes
         self.assertEqual(check.take(), 0.0)
 
 

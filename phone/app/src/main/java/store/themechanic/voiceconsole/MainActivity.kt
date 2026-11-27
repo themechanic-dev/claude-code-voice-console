@@ -36,6 +36,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -442,9 +443,10 @@ class MainActivity : ComponentActivity(), LinkService.Screen, Dictation.Listener
         val action = intent?.action
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         shared = shared + if (action == Intent.ACTION_SEND) {
-            listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+            // IntentCompat: the typed getParcelable…Extra are Android 13's, and Share crashed on 11 and 12.
+            listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
         } else {
-            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         }
         intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() && shared.isEmpty() }?.let { sharedText = it }
         setIntent(Intent(this, MainActivity::class.java))  // a turned screen does not share them again

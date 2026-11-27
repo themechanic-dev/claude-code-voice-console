@@ -28,7 +28,8 @@ mkdir -p "$app/console" "$app/probe" "$app/voice" "$root/usr/bin" "$root/usr/sha
 cp -r "$here/console/voice_console" "$app/console/"
 cp "$here/console/requirements.txt" "$app/console/"
 find "$app/console" -name __pycache__ -prune -exec rm -rf {} +
-cp "$here/voice/"*.cjs "$here/voice/"*.js "$app/voice/"
+# By name, not by pattern: a test file left in the folder would go in (one did, into the Windows Setup, up to 0.46.0).
+for file in mouth.cjs speech-text.cjs sample.cjs edge-tts.js; do cp "$here/voice/$file" "$app/voice/"; done
 cp -r "$here/voice/node_modules" "$app/voice/"
 mkdir "$app/probe/spokenly-bridge"
 cp -r "$here/probe/spokenly-bridge/.claude-plugin" "$here/probe/spokenly-bridge/hooks" "$app/probe/spokenly-bridge/"

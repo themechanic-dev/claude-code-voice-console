@@ -45,7 +45,10 @@ New-Item -ItemType Directory -Force -Path "$stage\console", "$stage\voice", "$st
 Copy-Item -Recurse "$root\console\voice_console" "$stage\console\"
 Copy-Item "$root\console\requirements.txt" "$stage\console\"
 Get-ChildItem -Recurse -Directory -Filter __pycache__ "$stage\console", "$stage\python\Lib\site-packages" | Remove-Item -Recurse -Force
-Copy-Item "$root\voice\*.cjs", "$root\voice\*.js", "$root\voice\player.ps1" "$stage\voice\"
+# By name, not by pattern: a test script left in this folder on the build computer went into the Setups up to 0.46.0
+# (found 2026-11-27).
+$voiceFiles = "mouth.cjs", "speech-text.cjs", "sample.cjs", "edge-tts.js", "player.ps1"
+Copy-Item ($voiceFiles | ForEach-Object { Join-Path "$root\voice" $_ }) "$stage\voice\"
 Copy-Item -Recurse "$root\voice\node_modules" "$stage\voice\"
 Copy-Item -Recurse "$root\probe\spokenly-bridge\.claude-plugin", "$root\probe\spokenly-bridge\hooks" "$stage\probe\spokenly-bridge\"
 Remove-Item "$stage\probe\spokenly-bridge\hooks\*.test.ts" -ErrorAction SilentlyContinue

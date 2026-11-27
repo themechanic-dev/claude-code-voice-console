@@ -2,6 +2,7 @@
 in, and the `desk` command it puts in place."""
 
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,6 +33,7 @@ class Helper(unittest.TestCase):
         self.assertTrue(windows_helper.supported({}, "win32"))  # Windows' own window functions (windesk.py)
         self.assertEqual(windows_helper.state({"XDG_CURRENT_DESKTOP": "KDE"}, "linux"), windows_helper.UNSUPPORTED)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "GNOME's extension and the sh desk command: Linux (Windows' vcdesk.cmd: test_windesk)")
     def test_install_copies_the_extension_and_switches_it_on(self):
         def missing(method):
             raise desk.DeskError(desk.MISSING)
@@ -59,6 +61,7 @@ class Helper(unittest.TestCase):
         self.assertIsNone(windows_helper.install(self.env, run=self.run_ok))  # again: replaced whole
         self.assertTrue(windows_helper.installed(self.env))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "GNOME's extension and the sh desk command: Linux (Windows' vcdesk.cmd: test_windesk)")
     def test_before_a_login_gnome_may_not_know_it_yet_then_its_list_is_set(self):
         def run(argv, **kwargs):
             self.ran.append(argv)
@@ -72,6 +75,7 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.ran[-1], ["gsettings", "set", "org.gnome.shell", "enabled-extensions",
                                         f"['other@example.com', '{windows_helper.UUID}']"])
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "GNOME's extension and the sh desk command: Linux (Windows' vcdesk.cmd: test_windesk)")
     def test_the_desk_command_runs_this_consoles_copy(self):
         path = Path(self.tmp.name) / "bin" / "desk"
         windows_helper.put_launcher(path)

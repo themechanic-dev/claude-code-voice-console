@@ -5,6 +5,7 @@ what the desktop's extension is told when the stage opens and ends."""
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,7 @@ app = QApplication.instance() or QApplication([])
 LAUNCHER = "[Desktop Entry]\nType=Application\nName={name}\nExec={name}\nIcon={icon}\n{extra}"
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "the desktop's .desktop files: Linux (Windows' Start menu apps: test_windesk)")
 class Launchers(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

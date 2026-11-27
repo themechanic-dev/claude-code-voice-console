@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.test_phone import FakePhone, receive
 from voice_console import mechanic, mechanic_cli
@@ -363,6 +364,75 @@ class Visit(unittest.TestCase):
         notes = next((self.home / "visits").iterdir()) / "log.md"
         self.assertIn("connected again", notes.read_text(encoding="utf-8"))
 
+    def test_a_click_outside_the_last_screenshot_is_not_sent(self):
+        """Before 0.46.1 a click outside the screen went to the helper, which clicked nowhere and said "Done"."""
+        helper = self.connect()
+        helper.read()
+        thread, result = self.command({"op": "click", "x": -1, "y": 5})
+        thread.join(5)
+        self.assertFalse(result["ok"])
+        self.assertIn("nothing was clicked", result["error"])
+        thread, result = self.command({"op": "shot"})
+        asked = helper.read()
+        helper.send({"id": asked["id"], "ok": True, "width": 1920, "height": 1080, "left": 0, "top": 0,
+                     "png": base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")})
+        thread.join(5)
+        self.assertTrue(result["ok"], result)
+        thread, result = self.command({"op": "click", "x": 5000, "y": 5000})
+        thread.join(5)
+        self.assertFalse(result["ok"])
+        self.assertIn("(it is 1920 × 1080)", result["error"])
+        thread, result = self.command({"op": "click", "x": 1919, "y": 1079})  # the last pixel: sent
+        asked = helper.read()
+        self.assertEqual((asked["op"], asked["x"], asked["y"]), ("click", 1919, 1079))
+        helper.send({"id": asked["id"], "ok": True})
+        thread.join(5)
+        self.assertTrue(result["ok"])
+
+    def test_a_command_with_no_answer_in_time_may_still_run_and_it_says_so(self):
+        """The helpers do one command at a time and cannot drop one: when the console stops waiting, Claude is told it
+        may still run, so as not to send it again blindly (before 0.46.1 it only said it had no answer)."""
+        helper = self.connect()
+        helper.read()
+        original = mechanic.Session.command  # the real one, with a short wait
+
+        async def quick(session, op, seconds, **fields):
+            return await original(session, op, 0.2, **fields)
+
+        with mock.patch.object(mechanic.Session, "command", quick):
+            thread, result = self.command({"op": "info"})
+            helper.read()  # asked, and never answered
+            thread.join(5)
+        self.assertFalse(result["ok"])
+        self.assertIn("may still run there", result["error"])
+
+
+class VisitTheWindowsWay(Visit):
+    """Every visit again, with the `mechanic` command reaching the console as on Windows (a port with a key, in the
+    settings folder), on this computer: until 0.46.1 the command had no way in at all on Windows."""
+
+    def setUp(self):
+        for patch in (mock.patch.object(mechanic, "unix_socket", lambda platform=None: False),
+                      mock.patch.object(mechanic_cli, "unix_socket", lambda: False)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        super().setUp()
+        self.assertFalse((self.folder / mechanic.SOCKET_NAME).exists())
+        self.assertTrue((self.folder / mechanic.CLI_FILE).is_file())
+
+    def test_only_this_consoles_key_is_heard_and_the_file_goes_with_the_console(self):
+        found = json.loads((self.folder / mechanic.CLI_FILE).read_text(encoding="utf-8"))
+        for key in ("not the key", None):
+            with socket.create_connection(("127.0.0.1", found["port"]), timeout=5) as connection:
+                request = {"op": "status"} if key is None else {"op": "status", "key": key}
+                connection.sendall((json.dumps(request) + "\n").encode("utf-8"))
+                answer = json.loads(connection.makefile("rb").readline())
+            self.assertFalse(answer["ok"])
+            self.assertIn("Not this console's key", answer["error"])
+        self.assertTrue(mechanic_cli.call({"op": "status"}, 5)["ok"])  # the command brings it
+        self.link.shutdown()
+        self.assertFalse((self.folder / mechanic.CLI_FILE).exists())
+
 
 class Pieces(unittest.TestCase):
     def test_a_piece_names_its_stream(self):
@@ -431,6 +501,31 @@ class Folder(unittest.TestCase):
             (home / "CLAUDE.md").write_text(mechanic.MANAGED + " 0.0.1 -->\nold\n", encoding="utf-8")
             prepare_home(home)
             self.assertIn("mechanic run", (home / "CLAUDE.md").read_text(encoding="utf-8"))
+
+    def test_on_windows_git_bash_and_powershell_both_find_the_command(self):
+        """`mechanic` for Claude Code's Git Bash (no path turned into Git's, the arguments straight to Python) and
+        mechanic.cmd for PowerShell, in the person's own WindowsApps folder, on their PATH."""
+        env = {"LOCALAPPDATA": r"C:\Users\friend\AppData\Local"}
+        self.assertEqual(str(mechanic.default_launcher(env, "win32")).replace("\\", "/"),
+                         "C:/Users/friend/AppData/Local/Microsoft/WindowsApps/mechanic")
+        python = r"C:\Program Files\Voice Console\python\pythonw.exe"
+        text = mechanic.launcher_text("win32", python)
+        self.assertTrue(text.startswith("#!/bin/sh\n"))
+        self.assertIn("export MSYS_NO_PATHCONV=1\n", text)
+        self.assertIn("'C:/Program Files/Voice Console/python/python.exe' -I '", text)  # a console of its own
+        self.assertIn("mechanic_cli.py' \"$@\"\n", text)
+        self.assertNotIn("\\", text)
+        cmd = mechanic.cmd_launcher_text("win32", python)
+        self.assertIn('"C:\\Program Files\\Voice Console\\python\\python.exe" -I "', cmd)
+        self.assertTrue(cmd.endswith('mechanic_cli.py" %*\r\n'))
+        self.assertNotIn("\r\r", cmd)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "WindowsApps" / "mechanic"
+            mechanic.put_launcher(path, "win32")
+            self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["mechanic", "mechanic.cmd"])
+            self.assertNotIn(b"\r\n", path.read_bytes())
+            self.assertIn(b"\r\n", path.with_name("mechanic.cmd").read_bytes())
+        self.assertEqual(mechanic.default_launcher({}, "linux"), Path.home() / ".local" / "bin" / "mechanic")
 
     def test_the_command_is_put_where_the_shell_finds_it(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -71,7 +71,7 @@ class KeepingThePortOpen(unittest.TestCase):
 
     def test_looked_at_once_in_a_while_and_only_with_adb(self):
         looked, now = [], [0.0]
-        keeper = PortKeeper(keep=looked.append, clock=lambda: now[0])
+        keeper = PortKeeper(keep=looked.append, clock=lambda: now[0], available=lambda: True)  # adb here or not
         keeper._look = lambda address: looked.append(address)  # no thread in the test
         import threading
         original = threading.Thread

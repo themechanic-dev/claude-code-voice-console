@@ -23,6 +23,14 @@ RAZER = "alsa_input.usb-Razer_Inc._Razer_Seiren_V3_Mini-00.mono-fallback"
 CAMERA = "alsa_input.usb-Creative_Live_Cam-02.analog-stereo"
 
 
+def records_on(command: list[str]) -> str | None:
+    """The microphone a recorder's command records, whichever system's recorder it is: pw-record on Linux, the
+    console's own capture.py on Windows; None for the default microphone."""
+    if command[0] == "pw-record":
+        return command[command.index("--target") + 1] if "--target" in command else None
+    return command[command.index("--device") + 1] if "--device" in command else None
+
+
 def scores_over(path: Path) -> list[float]:
     detector = wake.Detector()
     pad = bytes(int(RATE * 1.5) * 2)
@@ -138,7 +146,7 @@ class Listening(unittest.TestCase):
     def test_it_wakes_at_the_threshold_and_not_again_at_once(self):
         self.listener.start(CAMERA, "normal")
         recorder = self.wait_for_recorders(1)
-        self.assertEqual(recorder.command[:3], ["pw-record", "--target", CAMERA])
+        self.assertEqual(records_on(recorder.command), CAMERA)
         self.assertFalse(self.hear(recorder, 0.29))
         self.assertTrue(self.hear(recorder, 0.31))
         self.assertFalse(self.hear(recorder, 0.9))  # the same phrase, still heard a moment later
@@ -176,13 +184,13 @@ class Listening(unittest.TestCase):
         self.present = [m for m in self.present if m.name != CAMERA]
         self.listener.start(CAMERA, "normal")
         recorder = self.wait_for_recorders(1)
-        self.assertEqual(recorder.command[:2], ["pw-record", "--raw"])  # no target: the default microphone
+        self.assertIsNone(records_on(recorder.command))  # no target: the default microphone
         self.assertTrue(self.listener.missing)
         self.present.append(Microphone(CAMERA, "Creative Live! Cam"))
         self.clock.now += wake.LOOK_FOR_MICROPHONE + 1
         self.hear(recorder, 0.0)
         again = self.wait_for_recorders(2)
-        self.assertEqual(again.command[:3], ["pw-record", "--target", CAMERA])
+        self.assertEqual(records_on(again.command), CAMERA)
         self.assertFalse(self.listener.missing)
         self.assertTrue(recorder.ended)
 
@@ -192,7 +200,7 @@ class Listening(unittest.TestCase):
         self.listener.start(RAZER, "normal")
         second = self.wait_for_recorders(2)
         self.assertTrue(first.ended)
-        self.assertEqual(second.command[:3], ["pw-record", "--target", RAZER])
+        self.assertEqual(records_on(second.command), RAZER)
 
     def test_stopping_ends_the_recorder(self):
         self.listener.start(None, "normal")
@@ -292,7 +300,7 @@ class AfterTheWake(unittest.TestCase):
 
     def test_it_records_on_the_dictations_microphone(self):
         command, _ = self.record(speech(1, True) + speech(4, False), microphone=RAZER)
-        self.assertEqual(command[:3], ["pw-record", "--target", RAZER])
+        self.assertEqual(records_on(command), RAZER)
 
     def test_three_seconds_of_silence_send_it(self):
         self.assertEqual(dictation.END_SILENCE, 3.0)

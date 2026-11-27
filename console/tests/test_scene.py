@@ -233,6 +233,26 @@ class FirstWords(unittest.TestCase):
         self.assertIn("Your layout", dict(scene.first_words(panels=False)))
         self.assertNotIn("Your layout", dict(scene.first_words(shelves=False, panels=False)))
 
+    def test_where_the_console_cannot_place_windows_the_card_does_not_say_it_does(self):
+        """Linux without the console's GNOME extension (another desktop, or GNOME before the log-out that loads it):
+        no dealing, no apps opened by Claude, nothing closed on leaving; before 0.46.1 the card said all three."""
+        said = dict(scene.first_words(windows=False))
+        self.assertEqual(list(said), ["Talk", "Subtitles", "Apps", "Your layout", "Leaving"])
+        self.assertNotIn("Claude opens", said["Apps"])
+        self.assertIn("shelves", said["Apps"])
+        self.assertEqual(said["Leaving"], "Esc or F11 brings the console back.")
+        self.assertEqual(dict(scene.first_words(shelves=False, windows=False))["Apps"],
+                         "Browse and work right over the stage: open your apps as usual.")
+        from unittest import mock
+        from voice_console import windows_helper
+        with mock.patch.object(scene.sys, "platform", "linux"):
+            with mock.patch.object(windows_helper, "running_version", lambda: None):
+                self.assertFalse(scene.places_windows())
+            with mock.patch.object(windows_helper, "running_version", lambda: 4):
+                self.assertTrue(scene.places_windows())
+        with mock.patch.object(scene.sys, "platform", "win32"):
+            self.assertTrue(scene.places_windows())
+
     def test_the_card_fits_every_screen_and_its_words_stay_on_the_card(self):
         lines = scene.first_words()
         for width, height in ((1024, 768), (1280, 720), (1366, 768), (1920, 1080), (2560, 1440), (3840, 2160),

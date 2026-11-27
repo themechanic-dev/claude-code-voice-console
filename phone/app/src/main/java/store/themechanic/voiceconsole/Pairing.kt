@@ -42,7 +42,8 @@ data class PairingLink(
             return PairingLink(addresses, port, fingerprint, secret, name)
         }
 
-        private fun decode(text: String) = URLDecoder.decode(text, Charsets.UTF_8)
+        // By the charset's name: decode(String, Charset) is Android 13's, and pairing crashed on 11 and 12.
+        private fun decode(text: String): String = URLDecoder.decode(text, "UTF-8")
     }
 }
 

@@ -2,8 +2,10 @@
 chosen, and "Hear Claude" started with the right words and stopped before the next."""
 
 import json
+import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from voice_console import voice_choice
@@ -11,9 +13,12 @@ from voice_console.mixer import write_mixer
 
 
 class FakeProcess:
+    pids = iter(range(990001, 999999))
+
     def __init__(self, command):
         self.command = command
         self.ended = False
+        self.pid = next(self.pids)
 
     def poll(self):
         return 0 if self.ended else None
@@ -65,14 +70,19 @@ class Choice(unittest.TestCase):
         if not sampler.available():
             self.skipTest("no node here")
         write_mixer(self.folder, claudeVoice=70, voiceLanguage="de-DE", voiceGender="female")
-        self.assertIsNone(sampler.play("en-US"))
-        self.assertEqual(started[0].command[2:], ["de-DE", "female", "70", voice_choice.SAMPLES["de-DE"]])
-        self.assertTrue(sampler.playing)
-        sampler.play("en-US")
-        self.assertTrue(started[0].ended)  # one sentence at a time
-        sampler.stop()
+        ran = []
+        with mock.patch.object(voice_choice.subprocess, "run", lambda argv, **kwargs: ran.append(argv)):
+            self.assertIsNone(sampler.play("en-US"))
+            self.assertEqual(started[0].command[2:], ["de-DE", "female", "70", voice_choice.SAMPLES["de-DE"]])
+            self.assertTrue(sampler.playing)
+            sampler.play("en-US")
+            self.assertTrue(started[0].ended)  # one sentence at a time
+            sampler.stop()
         self.assertTrue(started[1].ended)
         self.assertFalse(sampler.playing)
+        # Windows ends a program without the ones it started: the sample's player is ended with it, by its tree.
+        self.assertEqual(ran, [["taskkill", "/T", "/F", "/PID", str(p.pid)] for p in started]
+                         if sys.platform.startswith("win") else [])
 
     def test_without_its_voice_folder_it_says_so(self):
         sampler = voice_choice.Sampler(self.folder, spawn=lambda command: self.fail("started"),

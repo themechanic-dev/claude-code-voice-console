@@ -94,6 +94,7 @@ class Parts(unittest.TestCase):
     def test_the_root_workers_words_as_a_process_with_no_root(self):
         worker = subprocess.Popen([sys.executable, "-c", helper.ROOT_WORKER], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, text=True)
+        self.addCleanup(worker.wait, 5)  # after the kill: the process is gone, not left running
         self.addCleanup(worker.kill)
         self.addCleanup(worker.stdout.close)
         self.addCleanup(worker.stdin.close)
@@ -249,6 +250,7 @@ class Relay(threading.Thread):
     def __init__(self, ws, host="127.0.0.1", port=0):
         super().__init__(daemon=True)
         self.ws, self.stream, self.conn = ws, 0, None
+        self.conns: list[socket.socket] = []
         self.server = socket.create_server((host, port))
         self.port = self.server.getsockname()[1]
         self.messages = []
@@ -289,6 +291,7 @@ class Relay(threading.Thread):
                 return
             self.stream += 1
             self.conn = conn
+            self.conns.append(conn)  # a helper that calls again leaves the one before open: all closed at stop()
             stream = self.stream
             self.ws.send(json.dumps({"type": "mech", "op": "open", "stream": stream}))
             threading.Thread(target=self.upward, args=(conn, stream), daemon=True).start()
@@ -310,8 +313,8 @@ class Relay(threading.Thread):
     def stop(self):
         self.stopping = True
         self.server.close()
-        if self.conn is not None:
-            self.conn.close()
+        for conn in self.conns:
+            conn.close()
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux helper")
@@ -343,6 +346,7 @@ class WholeVisit(unittest.TestCase):
         for process in self.helpers:
             if process.poll() is None:
                 process.kill()
+            process.wait(5)
             process.stdout.close()
         self.relay.stop()
         self.relay.join(timeout=3)

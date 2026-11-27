@@ -2,6 +2,7 @@
 real."""
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,6 +105,7 @@ class Reopening(unittest.TestCase):
     def test_the_link_is_the_apps_own(self):
         self.assertEqual(chat_link(APP_ID), f"claude://code/continue?session={APP_ID}&source=voice_console")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "/proc: Linux (Windows: test_windows_the_apps_own_folder_else_the_store_apps_package)")
     def test_the_apps_main_process_is_found_and_its_helpers_are_not(self):
         with tempfile.TemporaryDirectory() as proc:
             for pid, argv in (("10", [b"/usr/lib/claude-desktop/claude-desktop"]),
