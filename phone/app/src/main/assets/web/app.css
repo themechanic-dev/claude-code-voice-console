@@ -244,7 +244,9 @@ header h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space
 
 .setting { margin-top: 14px; }
 .setting-row { display: flex; gap: 12px; align-items: center; }
-.setting-row > div:first-child { flex: 1; }
+/* min-width 0 and breaking anywhere: a long word in the words (android.permission.WRITE_SECURE_SETTINGS) pushed the
+   On button off the screen (Android 11 emulator, 2026-11-28). */
+.setting-row > div:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .setting .name { font-weight: 600; }
 .small { font-size: 13px; margin-top: 2px; }
 .signature { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-top: 16px; padding-top: 16px;
