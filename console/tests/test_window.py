@@ -247,6 +247,40 @@ class Window(unittest.TestCase):
         self.assertEqual(names.count("setup"), 1)
         window.close()
 
+    def test_with_a_watch_the_records_are_read_on_its_thread_never_on_the_windows(self):
+        """The app at times rewrites all its records, and reading them all again takes seconds (3.4 s for 692,
+        measured 2026-11-27): the window then reads them once before it shows, and from then on only takes the
+        watch's latest reading. Closing the console stops the watch."""
+        import threading
+        from voice_console.catalog import CatalogWatch
+        app = self.folder / "app"
+        self.record(app, "local_a1", "Voice panel", "/home/u/Claude/Voice", 120)
+        on_the_window = []
+
+        class Counting(AppCatalog):
+            def read(self):
+                on_the_window.append(threading.current_thread() is threading.main_thread())
+                return super().read()
+
+        window = MainWindow(self.folder, catalog=CatalogWatch(Counting(app), every=0.01))
+        try:
+            self.assertTrue(on_the_window[0])  # the first, before it shows: it opens with its chats
+            self.assertEqual([r.name_label.text() for r in window.rows()], ["Voice panel"])
+            self.record(app, "local_b1", "Brand new", "/home/u/Claude/New", 0)
+            for _ in range(300):
+                window.refresh()
+                if "Brand new" in [r.name_label.text() for r in window.rows()]:
+                    break
+                time.sleep(0.01)
+            self.assertEqual([r.name_label.text() for r in window.rows()], ["Brand new", "Voice panel"])
+            self.assertNotIn(True, on_the_window[1:])  # never again on the window's thread
+        finally:
+            window.close()
+        time.sleep(0.05)  # a reading under way ends
+        readings = len(on_the_window)
+        time.sleep(0.1)
+        self.assertEqual(len(on_the_window), readings)
+
     def click(self, window, row):
         for i in range(window.chat_list.count()):
             if window.chat_list.itemWidget(window.chat_list.item(i)) is row:

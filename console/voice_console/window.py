@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLay
 
 from voice_console import (APP_NAME, autostart, chat_status, dictations, mic_volume, monitors, place, received, theme,
                            transcript, voice_choice)
-from voice_console.catalog import AppCatalog, Entry, Project, group
+from voice_console.catalog import AppCatalog, CatalogWatch, Entry, Project, Record, group
 from voice_console.chat_status import ActivityWatch, Doing
 from voice_console.graph import MARK, LevelGraph
 from voice_console.help import HelpDialog
@@ -341,7 +341,7 @@ class MainWindow(QMainWindow):
     def __init__(self, folder: Path, meters: Meters | None = None, link: PhoneLink | None = None, sounds=None,
                  look: Path | None = None, rain_seed: int | None = None, reopener=None,
                  autostart_file: Path | None = None, place_file: Path | None = None,
-                 catalog: AppCatalog | None = None, open_chat=None, chats_file: Path | None = None,
+                 catalog: AppCatalog | CatalogWatch | None = None, open_chat=None, chats_file: Path | None = None,
                  dictation_key=None, dictation_recorder=None, scene_factory=None,
                  heard: dictations.History | None = None, activity: ActivityWatch | None = None,
                  routines: RoutineWatch | None = None):
@@ -352,7 +352,8 @@ class MainWindow(QMainWindow):
         a restart (reopen.Reopener); None leaves it, and its switch, out. `autostart_file`: the login entry the
         "Start when you log in" switch writes (the system's autostart folder by default). `place_file`: where the
         window's size and place are kept (window.json in the settings folder by default). `catalog`: every chat the
-        Claude app keeps (the app's own records by default). `open_chat(app_id)`: opens a chat in the Claude app (its
+        Claude app keeps (the app's own records by default), or a catalog.CatalogWatch that reads it on a thread of
+        its own. `open_chat(app_id)`: opens a chat in the Claude app (its
         link, by default). `chats_file`: where the folded projects are remembered (chats.json in the settings
         folder by default). `dictation_key()`, `dictation_recorder`: the key and the recorder of the console's own
         dictation (dictation_ui.py; the desktop's and the microphone's, by default). `scene_factory(leave, state,
@@ -360,12 +361,19 @@ class MainWindow(QMainWindow):
         `heard`: what Spokenly writes down (dictations.History; Spokenly's own history by default, none without a
         screen). `activity`: what tells what Claude does in each running chat (chat_status.ActivityWatch).
         `routines`: what reads the Claude app's routines (routines.RoutineWatch; the real ones, read on a thread of
-        its own, for a window on a screen; none in tests unless they give one)."""
+        its own, for a window on a screen; none in tests unless they give one). The catalog is read on a thread of its
+        own too for a window on a screen, and on the window's own in tests unless they give a watch."""
         super().__init__()
         self.folder = folder
         self.look = look if look is not None else config_folder() / LOOK_FILE
         self.reader = ChatReader(folder)
-        self.catalog = catalog if catalog is not None else AppCatalog()
+        self.catalog_watch = catalog if isinstance(catalog, CatalogWatch) else None
+        if self.catalog_watch is None and QGuiApplication.platformName() != "offscreen":
+            self.catalog_watch = CatalogWatch(catalog)
+        self.catalog = self.catalog_watch.catalog if self.catalog_watch is not None else catalog or AppCatalog()
+        if self.catalog_watch is not None:
+            self.catalog_watch.look()  # opens with its chats; from now on read on the watch's thread
+            self.catalog_watch.start()
         self.open_chat = open_chat or (lambda app_id: open_link(chat_link(app_id)))
         self.chats_file = chats_file if chats_file is not None else config_folder() / CHATS_FILE
         self.folded = self._read_folded()
@@ -1254,6 +1262,8 @@ class MainWindow(QMainWindow):
             self.save_others()
         self.graph_timer.stop()
         self.timer.stop()
+        if self.catalog_watch is not None:
+            self.catalog_watch.stop()
         self.dictation.close()
         if self.meters is not None:
             self.meters.stop()
@@ -1268,7 +1278,7 @@ class MainWindow(QMainWindow):
             self.phone_card.update_view()
         chats = self.reader.read()
         top = on_air(chats)
-        projects = group(self.catalog.read(), chats, top)
+        projects = group(self.records(), chats, top)
         voice = heard_from(self.folder)
         now = time.time()
         self.doings = self.activity.look([chat.session_id for chat in chats])
@@ -1305,6 +1315,13 @@ class MainWindow(QMainWindow):
                                     if e.bridge_id and (key := chat_key(e))})
             self.link.publish(phone_state(chats, top, voice, projects, self.doings, self.bar))
             self.greet_mechanic(projects)
+
+    def records(self) -> list[Record]:
+        """The Claude app's chat records: as its watch last read them, or read now (tests)."""
+        if self.catalog_watch is None:
+            return self.catalog.read()
+        latest = self.catalog_watch.latest()
+        return latest if latest is not None else []
 
     def _show_air(self, top: Chat | None, now: float) -> None:
         self._on_air = self.scene_state.on_air = top is not None

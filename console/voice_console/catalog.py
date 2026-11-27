@@ -6,21 +6,27 @@ its own id (local_<id>, which its links open), the id the voice bridge knows (cl
 when it was last active, and whether it was archived. An archived chat is left out; a deleted one has no record any
 more. A chat running outside the app (a terminal) has no record: it is shown, from what the bridge says, while it runs.
 
-The records are tens of kilobytes each and the window looks once a second, so each file is read again only when it
-changed (its size or time)."""
+Each file is read again only when it changed (its size or time). The records are big (half a megabyte, most of it the
+app's list of connectors) and many, and the app at times rewrites every one of them: reading them all again takes
+seconds (692 records, 3.4 s, measured 2026-11-27), so the window reads them on a thread of its own (CatalogWatch)."""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 from voice_console.reopen import claude_app_folder
 from voice_console.sessions import Chat
 
+log = logging.getLogger(__name__)
+
 APP_ID = re.compile(r"^local_[A-Za-z0-9-]{1,64}$")  # the app's own ids, as its links take them
+LOOK_SECONDS = 1.0  # the records are read again this often: a new chat shows within a second or two
 
 
 @dataclass(frozen=True)
@@ -102,6 +108,46 @@ class AppCatalog:
                     continue
                 paths += [e.path for e in entries if e.name.startswith("local_") and e.name.endswith(".json")]
         return paths
+
+
+class CatalogWatch:
+    """Reads the app's chat records on a thread of its own, every LOOK_SECONDS, so that reading them all again after
+    the app rewrote them (seconds) never holds the window back. latest() gives the last reading at once: None before
+    the first one. look() reads once on the caller's thread: the window does so before it shows, so that it opens
+    with its chats. The thread's first reading comes one LOOK_SECONDS after start()."""
+
+    def __init__(self, catalog: AppCatalog | None = None, every: float = LOOK_SECONDS):
+        self.catalog = catalog if catalog is not None else AppCatalog()
+        self.every = every
+        self._latest: list[Record] | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="chat records", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread = None
+
+    def latest(self) -> list[Record] | None:
+        return self._latest
+
+    def look(self) -> list[Record]:
+        """One reading now, on the caller's thread (only before start(): the catalog is not read on two at once)."""
+        self._latest = self.catalog.read()
+        return self._latest
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.every):
+            try:
+                self.look()
+            except Exception:  # noqa: BLE001 — one bad reading never ends the watch
+                log.warning("chat records: a reading failed", exc_info=True)
 
 
 def _folders(path: Path | str) -> list[str]:

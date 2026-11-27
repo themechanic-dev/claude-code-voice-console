@@ -4,13 +4,14 @@ they are grouped by project, and that an unchanged file is not read again."""
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from voice_console import catalog
-from voice_console.catalog import AppCatalog, group
+from voice_console.catalog import AppCatalog, CatalogWatch, Record, group
 from voice_console.sessions import Chat
 
 
@@ -80,6 +81,34 @@ class Catalog(unittest.TestCase):
         self.assertEqual(catalog._hints(["/a/b/x", "/c/b/x"]), {"/a/b/x": "a/b", "/c/b/x": "c/b"})
         self.assertEqual(catalog.project_name(""), "No folder")
 
+
+class Watching(unittest.TestCase):
+    def test_reads_on_its_own_thread_keeps_the_latest_and_outlives_a_failed_reading(self):
+        threads = []
+
+        class Catalog:
+            def read(self):
+                threads.append(threading.current_thread())
+                if len(threads) == 2:
+                    raise OSError("met while the app rewrites it")
+                return [Record(f"local_{len(threads)}", None, "Chat", "/p/Voice", 0.0)]
+
+        watch = CatalogWatch(Catalog(), every=0.01)
+        self.assertIsNone(watch.latest())
+        self.assertEqual([r.app_id for r in watch.look()], ["local_1"])  # on the caller's thread
+        self.assertEqual(threads, [threading.current_thread()])
+        with self.assertLogs("voice_console.catalog", "WARNING"):
+            watch.start()
+            try:
+                for _ in range(300):
+                    if len(threads) >= 4:
+                        break
+                    time.sleep(0.01)
+            finally:
+                watch.stop()
+        self.assertGreaterEqual(len(threads), 4)
+        self.assertNotIn(threading.current_thread(), threads[1:])  # the rest on its own
+        self.assertNotEqual(watch.latest()[0].app_id, "local_1")  # read again after the failed one
 
 if __name__ == "__main__":
     unittest.main()
