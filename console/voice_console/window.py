@@ -905,7 +905,10 @@ class MainWindow(QMainWindow):
 
     def list_height(self, chats_wanted: int = FIRST_CHATS) -> int:
         """How tall the chat list must be to show this many chats whole: the first ones listed now, with their
-        projects' lines, and room for the rest at a usual chat's height."""
+        projects' lines, and room for the rest at a usual chat's height. Never less than the list's own wish while it
+        is shown (Qt's 192 pixels for any list): the page keeps it that tall by scrolling, so a window sized for less
+        would scroll and go close together. Three chats are 191 pixels on Ubuntu but 166 on Windows, whose letters
+        are smaller (measured 2026-11-27: the console opened close together there, showing seven)."""
         rows, chats = 0, 0
         for i in range(self.chat_list.count()):
             if chats >= chats_wanted:
@@ -914,7 +917,8 @@ class MainWindow(QMainWindow):
             rows += item.sizeHint().height()
             chats += isinstance(self.chat_list.itemWidget(item), ChatRow)
         rows += (chats_wanted - chats) * CHAT_ROW_GUESS
-        return rows + 2 * self.chat_list.frameWidth() + 4
+        needed = rows + 2 * self.chat_list.frameWidth() + 4
+        return needed if self.chat_list.isHidden() else max(needed, self.chat_list.sizeHint().height())
 
     def fit_room(self) -> None:
         """Closer together when the usual room would not show FIRST_CHATS chats whole without scrolling; the usual

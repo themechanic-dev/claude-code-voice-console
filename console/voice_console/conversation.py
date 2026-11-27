@@ -364,10 +364,12 @@ class Bubble(QFrame):
 
 
 def local_files(mime) -> list[str]:
-    """The files on this computer a drop or the clipboard holds (copied in a file manager, say)."""
+    """The files on this computer a drop or the clipboard holds (copied in a file manager, say), written the way this
+    computer writes them (Qt gives C:/… on Windows)."""
     if mime is None or not mime.hasUrls():
         return []
-    return [url.toLocalFile() for url in mime.urls() if url.isLocalFile() and os.path.isfile(url.toLocalFile())]
+    return [os.path.normpath(url.toLocalFile()) for url in mime.urls()
+            if url.isLocalFile() and os.path.isfile(url.toLocalFile())]
 
 
 def keep_picture(image: QImage) -> str | None:
@@ -900,9 +902,10 @@ class ConversationWindow(QWidget):
         self.attach(paths)
 
     def attach(self, paths: list[str]) -> None:
-        """Files picked, dropped or pasted: into the tray, each once, MAX_FILES at most."""
+        """Files picked, dropped or pasted: into the tray, each once, MAX_FILES at most. Each written the way this
+        computer writes it, so that one file picked (C:/… from Qt on Windows) and dropped is still one."""
         waiting = list(self.waiting)
-        for path in paths:
+        for path in map(os.path.normpath, paths):
             if path in waiting:
                 continue
             if len(waiting) >= received.MAX_FILES:

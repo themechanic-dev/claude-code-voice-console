@@ -1,6 +1,7 @@
 """The window, driven without a screen (Qt's offscreen platform) against session files in a temporary folder.
 Needs PySide6 (.venv)."""
 
+import contextlib
 import gc
 import json
 import os
@@ -284,24 +285,38 @@ class Window(unittest.TestCase):
         window.quit()
 
     def test_the_first_time_it_opens_narrow_showing_three_chats(self):
+        """In the usual room, three chats whole: with this computer's letters, and with chats as short as Windows
+        draws them (44 pixels, measured 2026-11-27), where three need less than the list's own 192 pixels."""
+        from unittest import mock
         from voice_console import window as window_module
         app = self.folder / "app"
         for i in range(12):
             self.record(app, f"local_c{i}", f"Chat {i}", "/home/u/Claude/Voice", i)
-        window = MainWindow(self.folder, catalog=AppCatalog(app), open_chat=lambda app_id: True)
-        window.show()  # measured once shown, as the console does: the style's sizes are in place then
-        QApplication.instance().processEvents()
-        for screen in (1400, 1000):
-            window.fit_first_time(screen_height=screen)
-            QApplication.instance().processEvents()
-            self.assertEqual(window.width(), window_module.FIRST_WIDTH)
-            bottom = window.chat_list.viewport().rect().bottom()
-            items = [window.chat_list.item(i) for i in range(window.chat_list.count())]
-            shown = [item for item in items if isinstance(window.chat_list.itemWidget(item), window_module.ChatRow)
-                     and 0 <= window.chat_list.visualItemRect(item).top()
-                     and window.chat_list.visualItemRect(item).bottom() <= bottom]  # whole, top to bottom
-            self.assertEqual(len(shown), window_module.FIRST_CHATS, (screen, window.height()))
-            self.assertEqual(window.scroll.verticalScrollBar().maximum(), 0)  # all of it in sight, nothing to scroll
+
+        def first_open(row: int | None) -> MainWindow:
+            rows = (mock.patch.object(window_module.ChatRow, "heightForWidth", lambda widget, width: row) if row
+                    else contextlib.nullcontext())
+            with rows:
+                window = MainWindow(self.folder, catalog=AppCatalog(app), open_chat=lambda app_id: True)
+                window.show()  # measured once shown, as the console does: the style's sizes are in place then
+                QApplication.instance().processEvents()
+                for screen in (1400, 1000):
+                    window.fit_first_time(screen_height=screen)
+                    QApplication.instance().processEvents()
+                    self.assertEqual(window.width(), window_module.FIRST_WIDTH)
+                    self.assertFalse(window.compact, (row, screen, window.height()))
+                    bottom = window.chat_list.viewport().rect().bottom()
+                    items = [window.chat_list.item(i) for i in range(window.chat_list.count())]
+                    shown = [item for item in items
+                             if isinstance(window.chat_list.itemWidget(item), window_module.ChatRow)
+                             and 0 <= window.chat_list.visualItemRect(item).top()
+                             and window.chat_list.visualItemRect(item).bottom() <= bottom]  # whole, top to bottom
+                    self.assertEqual(len(shown), window_module.FIRST_CHATS, (row, screen, window.height()))
+                    self.assertEqual(window.scroll.verticalScrollBar().maximum(), 0)  # all in sight, nothing scrolls
+            return window
+
+        first_open(44).close()
+        window = first_open(None)  # this computer's own letters: the rest goes on with this one
         usual = window.height()
         # A screen too short for that: closer together, and no taller than nine tenths of it.
         window.fit_first_time(screen_height=600)
@@ -519,12 +534,16 @@ class Window(unittest.TestCase):
             control.choose()
             self.assertEqual((asked[-1], key.used[-1], key.trigger), ("Ctrl+Alt+D", None, "Ctrl+Alt+D"))
             stop = self.folder / "speak" / "STOP"
-            control.pressed.emit()  # Linux: no STOP file, the voice hears the recording by itself
+            with mock.patch.object(sys, "platform", "linux"):
+                control.pressed.emit()  # Linux: no STOP file, the voice hears the recording by itself
+            self.assertTrue(Recorder.recording)
             self.assertFalse(stop.exists())
             control.pressed.emit()  # pressed again: sent
+            self.assertFalse(Recorder.recording)
             with mock.patch.object(sys, "platform", "win32"):
-                control._silence_claude()
+                control.pressed.emit()  # Windows: the voice is told, with a STOP file
             self.assertTrue(stop.exists())
+            control.pressed.emit()
 
     def test_dictation_with_a_key_sends_the_words_to_the_chat_on_air(self):
         from voice_console import dictation_ui
@@ -912,8 +931,10 @@ class Window(unittest.TestCase):
         # Dropped, the same one twice: each once, listed for the bridge while this chat is on air.
         drop = QMimeData()
         drop.setUrls([QUrl.fromLocalFile(str(photo)), QUrl.fromLocalFile(str(notes)), QUrl.fromLocalFile(str(photo))])
-        self.assertEqual(local_files(drop), [str(photo), str(notes), str(photo)])
+        self.assertEqual(local_files(drop), [str(photo), str(notes), str(photo)])  # as this computer writes them
         conversation.attach(local_files(drop))
+        self.assertEqual(conversation.waiting, [str(photo), str(notes)])
+        conversation.attach([f"{photo.parent}{os.sep}.{os.sep}{photo.name}"])  # picked again, written otherwise: one
         self.assertEqual(conversation.waiting, [str(photo), str(notes)])
         self.assertFalse(conversation.tray.isHidden())
         self.assertEqual(received.read_next(self.folder), [str(photo), str(notes)])
