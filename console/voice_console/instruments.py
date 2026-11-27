@@ -11,7 +11,9 @@ draws them, instruments_view.py says how), each at its own pace:
   volume flyout shows, through the winrt packages);
 - the market, every thirty seconds: a symbol's price, its day's change and its last day hour by hour (Binance's public
   prices; MEXC's when Binance does not answer);
-- the weather, every fifteen minutes, for the city chosen in Settings (Open-Meteo: no account, no key).
+- the weather, every fifteen minutes, for the city chosen in Settings (Open-Meteo: no account, no key);
+- the Claude app's routines, every second: what the console's own reading of them says (routines.RoutineWatch, which
+  reads them every few seconds on a thread of its own).
 
 Whatever cannot be read here (another system, no network) is None, and its instrument says so or stays out. Nothing is
 written anywhere. Settings, in scene.json: "instruments" (corners, strip or off), "show" (each instrument on or off),
@@ -42,7 +44,7 @@ LAYOUTS = [(CORNERS, "Corners"), (STRIP, "One line at the top"), (OFF, "Off")]
 DEFAULT_LAYOUT = CORNERS
 # Each instrument, its name in Settings, and whether it shows before the person chooses.
 PANELS = [("computer", "Computer", True), ("clock", "Time and weather", True), ("claude", "What Claude is doing", True),
-          ("music", "Music playing", True), ("market", "Market", False)]
+          ("music", "Music playing", True), ("market", "Market", False), ("routines", "Routines", True)]
 DEFAULT_SYMBOL = "BTCUSDT"
 COMPUTER_SECONDS, CLAUDE_SECONDS, MUSIC_SECONDS = 1.0, 1.0, 2.0
 MARKET_SECONDS, WEATHER_SECONDS = 30.0, 900.0
@@ -131,6 +133,7 @@ class Readings:
     market: Market | None = None
     music: Music | None = None
     activity: Activity | None = None
+    routines: list | None = None  # the Claude app's routines (routines.Routine); None before they were read
 
 
 # Settings (scene.json)
@@ -633,14 +636,16 @@ def activity(path: Path | None, tail: int = TAIL_BYTES) -> Activity | None:
 class Gatherer:
     """Gathers what the instruments switched on show, on two threads (the network's services apart, so a slow answer
     never holds the computer's numbers back) while started. `claude()`: the record of the chat on air (a Path), or
-    None. readings() gives the latest."""
+    None; `routines()`: the Claude app's routines as last read (routines.RoutineWatch.latest). readings() gives the
+    latest."""
 
     def __init__(self, settings: dict, claude=lambda: None, fetch=fetch_json, bus_factory=None,
-                 computer: ComputerWatch | None = None, clock=time.monotonic):
+                 computer: ComputerWatch | None = None, clock=time.monotonic, routines=lambda: None):
         self.wanted = shown(settings)
         self.city = chosen_city(settings)
         self.symbol = chosen_symbol(settings)
         self.claude = claude
+        self.routines = routines
         self.fetch = fetch
         self.bus_factory = bus_factory
         self.computer = computer or ComputerWatch()
@@ -678,7 +683,7 @@ class Gatherer:
             self._readings = Readings(**values)
 
     def _near(self) -> None:
-        """The computer and Claude each second, the music every two."""
+        """The computer, Claude and the routines each second, the music every two."""
         bus = None
         last_music = -MUSIC_SECONDS
         while not self._stop.is_set():
@@ -689,6 +694,8 @@ class Gatherer:
                     changes["computer"] = self.computer.look()
                 if "claude" in self.wanted:
                     changes["activity"] = activity(self.claude())
+                if "routines" in self.wanted:
+                    changes["routines"] = self.routines()
                 if "music" in self.wanted and started - last_music >= MUSIC_SECONDS:
                     last_music = started
                     if bus is None and self.bus_factory is not None:

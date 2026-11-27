@@ -93,6 +93,7 @@ def stylesheet(c: Colors, glass: bool = False) -> str:
     QFrame#card {{ background: {card}; border: 1px solid {c.border}; border-radius: 12px; }}
     QLabel#title {{ font-size: 17pt; font-weight: 700; }}
     QLabel#heading {{ font-size: 11.5pt; font-weight: 700; }}
+    QLabel#headingNote {{ font-size: 9.5pt; color: {c.dim}; }}  /* beside a heading: the folded routines' line */
     QLabel#big {{ font-size: 19pt; font-weight: 700; }}
     QLabel#dim, QLabel#caption {{ color: {c.dim}; }}
     QLabel#caption {{ font-size: 9pt; }}
@@ -153,6 +154,7 @@ def stylesheet(c: Colors, glass: bool = False) -> str:
     QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; background: none; }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
     QWidget#backdrop[overVideo="true"] QLabel#title, QWidget#backdrop[overVideo="true"] QLabel#heading {{ color: #ffffff; }}
+    QWidget#backdrop[overVideo="true"] QLabel#headingNote {{ color: rgba(255, 255, 255, 0.85); }}
     QWidget#backdrop[overVideo="true"] QPushButton#titleButton, QWidget#backdrop[overVideo="true"] QToolButton#menuButton {{
         color: #ffffff; }}
     QWidget#backdrop[overVideo="true"] QToolButton#menuButton:hover,

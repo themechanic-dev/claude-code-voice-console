@@ -36,6 +36,9 @@ next time.
 
 The video is decoded by a graphics card (decoder.py; the one chosen in Settings, gpus.py) and turned into colour, sized
 and veiled by the card that draws the screen, in OpenGL: the processor only passes the frames from one to the other.
+Besides the videos there are still pictures (stills.json), and both may come with a depth map: with 3D on (Settings),
+the stage draws those in depth, as a slow camera drifts and leans in while someone talks (depth3d.py); a card too slow
+for it turns it off there and says so.
 Where the card's decoder cannot be used (no GStreamer, another system), the console's own picture loop of the same
 video plays instead (backdrop.py), at its lower size.
 
@@ -45,7 +48,7 @@ later in a cycle by Python's garbage collector hands the screen over to Python, 
 still uses it — the console crashed so at the next resize (2026-11-03). Each stage is deleted by Qt as soon as it is
 shut, never left for the collector.
 
-The scene's settings are kept in scene.json in the console's settings folder: {"card", "bar", "barSize", "video",
+The scene's settings are kept in scene.json in the console's settings folder: {"card", "bar", "barSize", "video", "depth",
 "subtitles", "subtitleSize", "intro", "screen", "instruments", "show", "city", "symbol", "firstWordsRead"}."""
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +69,7 @@ from PySide6.QtOpenGL import (QOpenGLShader, QOpenGLShaderProgram, QOpenGLTextur
 
 from voice_console import decoder as decoding
 from voice_console import gpus, pictures, transcript
+from voice_console.depth3d import DepthFrames, DepthLayer, Still
 from voice_console.backdrop import LOOPS, LOOPS_FOLDER, LoopPlayer
 from voice_console.instruments import OFF as NO_INSTRUMENTS
 from voice_console.instruments import Gatherer, Readings, chosen_city, chosen_layout, shown
@@ -81,7 +86,13 @@ BARS = [("1", "Angular"), ("2", "Angular, double line"), ("3", "Capsule"), ("4",
 DEFAULT_BAR = "3"
 SAME = "same"  # the full screen's video: the console's own background, where it has one
 VIDEOS = [(SAME, "Same as the background"), ("core", "AI core"), ("space", "Deep space"),
-          ("space2", "Deep space II"), ("network", "Neural network")]
+          ("space2", "Deep space II"), ("network", "Neural network"), ("quantum", "Quantum core"), ("deck", "Crystal deck"), ("orbital", "Space station"),
+          ("datacenter", "Data center"), ("ocean", "Deep ocean"), ("lake", "Mountain lake"),
+          ("temple", "Greek temple"), ("asteroids", "Asteroid field"), ("city", "Night city")]
+DEPTH_MARK = " · 3D"  # after the name of a background that has depth, in Settings
+SLOW_SHARE = 0.6  # with 3D on, fewer frames than this share of those asked for: the card is too slow for it
+SLOW_AFTER_SECONDS = 4.0  # looked at only this long after the stage came (or its intro ended)
+NOTE_SECONDS = 6.0  # a note on the stage (the 3D turned off) shows this long
 FIRST_CHOICE = ["space", "core", "network"]  # when the background is not a video, the first of these there is
 OFF = "off"
 INTROS = [(OFF, "Off"), ("supernova", "Supernova"), ("bigbang", "Big Bang"), ("explosion", "Cosmic explosion")]
@@ -222,6 +233,8 @@ class Video:
     width: int
     height: int
     fps: int
+    frames: int = 0  # how many there are, where the index says (the intros'); 0: not said
+    depth: Path | None = None  # its depth, one map a frame (a zip of PNGs), where it has one
 
 
 def videos(folder: Path = LOOPS_FOLDER, index: str = "scene.json") -> dict[str, Video]:
@@ -233,12 +246,43 @@ def videos(folder: Path = LOOPS_FOLDER, index: str = "scene.json") -> dict[str, 
     found = {}
     for kind, info in listed.items() if isinstance(listed, dict) else ():
         try:
-            video = Video(kind, folder / info["file"], int(info["width"]), int(info["height"]), int(info["fps"]))
-        except (KeyError, TypeError, ValueError):
+            depth = folder / info["depth"] if isinstance(info.get("depth"), str) else None
+            video = Video(kind, folder / info["file"], int(info["width"]), int(info["height"]), int(info["fps"]),
+                          int(info.get("frames", 0)), depth if depth is not None and depth.is_file() else None)
+        except (KeyError, TypeError, ValueError, AttributeError):
             continue
         if video.path.is_file():
             found[kind] = video
     return found
+
+
+def stills(folder: Path = LOOPS_FOLDER) -> dict[str, Still]:
+    """The still pictures there are for the full screen (backgrounds/stills.json), with their depth maps."""
+    try:
+        listed = json.loads((folder / "stills.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    found = {}
+    for kind, info in listed.items() if isinstance(listed, dict) else ():
+        try:
+            still = Still(kind, folder / info["picture"], folder / info["depth"])
+        except (KeyError, TypeError):
+            continue
+        if still.picture.is_file():
+            found[kind] = still
+    return found
+
+
+def backgrounds() -> dict[str, bool]:
+    """Every background the full screen can show (its videos and its still pictures), and whether each has depth."""
+    found = {kind: video.depth is not None for kind, video in videos().items()}
+    found.update({kind: still.depth.is_file() for kind, still in stills().items()})
+    return found
+
+
+def depth_on(settings: dict) -> bool:
+    """3D (Settings): off until chosen, the stage as it always was."""
+    return settings.get("depth") is True
 
 
 def scene_kind(choice: str, background: str, available) -> str | None:
@@ -545,6 +589,7 @@ class SceneState(Wave):
         self.on_air = True
         self.claude = Claude()  # the chat on air, for the instruments
         self.record: Path | None = None  # that chat's own record, where the instruments read what Claude does
+        self.routines: list | None = None  # the Claude app's routines as the console last read them (routines.py)
         self.save = lambda **changes: None  # writes the stage's settings (the console's scene.json)
         self.answer = lambda text: False  # sends the person's answer to the chat on air; whether it could
 
@@ -761,7 +806,8 @@ class SceneWindow(QOpenGLWindow):
                  bar: tuple[Path, tuple] | None, subtitles: bool = False, bar_size: str = DEFAULT_SIZE,
                  subtitle_size: str = DEFAULT_SIZE, intro: tuple[Video, object] | None = None,
                  instruments: tuple[InstrumentsView, Gatherer | None] | None = None, actions=None,
-                 first_lines: list[tuple[str, str]] | None = None, clock=time.monotonic):
+                 first_lines: list[tuple[str, str]] | None = None, clock=time.monotonic, still: Still | None = None,
+                 depth: bool = False):
         super().__init__(QOpenGLWindow.UpdateBehavior.NoPartialUpdate)
         # Asked for by name: Mesa gives none unasked, and then Qt fills the whole rectangle around a see-through outline
         # or a clip (a clean Ubuntu with no NVIDIA card: the first-time card a flat blue square, 2026-11-05).
@@ -773,13 +819,32 @@ class SceneWindow(QOpenGLWindow):
         self.state = state
         self.video = video
         self.decoder = video_decoder
-        self.layer = VideoLayer(video.width, video.height) if video is not None and video_decoder else None
-        self.player = None if self.layer is not None else (LoopPlayer.for_kind(kind) if kind else None)
+        self.still = still
+        self._still_image: QImage | None = None  # the still, drawn by the painter where the card cannot (made once)
+        # The 3D layer (depth3d.py): a still always (flat with 3D off), a video with depth only with 3D on.
+        self.depth_layer: DepthLayer | None = None
+        if still is not None:
+            self.depth_layer = DepthLayer(still=still, on=depth, clock=clock)
+        elif depth and video is not None and video_decoder and video.depth is not None:
+            try:
+                frames = DepthFrames(video.depth, video.frames)
+            except (OSError, ValueError) as error:  # (zipfile.BadZipFile is a ValueError's kin: an OSError's not)
+                log.warning("3D: %s could not be read: %s", video.depth.name, error)
+                frames = None
+            if frames is not None:
+                self.depth_layer = DepthLayer(video_size=(video.width, video.height), depth=frames, clock=clock)
+        self.layer = (VideoLayer(video.width, video.height)
+                      if video is not None and video_decoder and self.depth_layer is None else None)
+        self.player = (None if self.layer is not None or self.depth_layer is not None else
+                       (LoopPlayer.for_kind(kind) if kind else None))
+        self.note: tuple[str, float] | None = None  # a note on the stage, and until when
         self.bar_image = QImage(str(bar[0])) if bar is not None else QImage()
         self.bar_inner = bar[1] if bar is not None else (0.1, 0.25, 0.9, 0.75)
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self.timer.setInterval(round(1000 / video.fps) if video is not None else 50)
+        # The video's own rate; a still in 3D at thirty a second, for the camera's drift; else twenty (the bar's).
+        self.timer.setInterval(round(1000 / video.fps) if video is not None else
+                               33 if self.depth_layer is not None and self.depth_layer.on else 50)
         self.timer.timeout.connect(self.update)
         self.cursor_timer = QTimer(self)
         self.cursor_timer.setSingleShot(True)
@@ -793,10 +858,19 @@ class SceneWindow(QOpenGLWindow):
         self.ticker = Ticker(self._measure)
         # The intro: its video and decoder, its layer, and where it is ("playing", "fading", or None: over).
         self.clock = clock
-        self.intro_decoder = intro[1] if intro is not None and self.layer is not None else None
+        self.intro_decoder = (intro[1] if intro is not None and (self.layer is not None or self.depth_layer is not None)
+                              else None)
         self.intro_layer = VideoLayer(intro[0].width, intro[0].height) if self.intro_decoder is not None else None
         self.intro_phase: str | None = "playing" if self.intro_layer is not None else None
         self.intro_since = clock()
+        # Its frames shown, and how many it has (0: not known): the blend into the stage begins while its last frames
+        # still play, never on its last frame held still (it froze there for 0.8 s before, 2026-11-27).
+        self.intro_frames = 0
+        self.intro_length = intro[0].frames if intro is not None else 0
+        self.intro_fps = intro[0].fps if intro is not None else 24
+        # How smoothly it goes, for the log when it closes: frames drawn, the longest pause, the pauses over 0.1 s.
+        self._swaps: list[float] = []  # [first, last, count, longest, pauses]
+        self.frameSwapped.connect(self._swapped)
         self.instruments, self.gatherer = instruments if instruments is not None else (None, None)
         self.actions = actions  # stage_actions.StageActions: the shelves, the panels' places, the desktop
         self.resting = False  # the pointer rests (hidden): no pencil, no app's name
@@ -854,8 +928,28 @@ class SceneWindow(QOpenGLWindow):
         if self.actions is not None:
             self.actions.stage_off()
 
+    def _swapped(self) -> None:
+        now = time.monotonic()
+        if not self._swaps:
+            self._swaps = [now, now, 1, 0.0, 0]
+            return
+        gap = now - self._swaps[1]
+        self._swaps[1] = now
+        self._swaps[2] += 1
+        self._swaps[3] = max(self._swaps[3], gap)
+        self._swaps[4] += gap > 0.1
+
+    def smoothness(self) -> str:
+        """How smoothly the stage went: frames drawn a second, video frames, the longest pause and the pauses."""
+        if len(self._swaps) < 5 or self._swaps[1] <= self._swaps[0]:
+            return "no frames drawn"
+        first, last, count, longest, pauses = self._swaps
+        return (f"{count} frames drawn in {last - first:.0f} s ({(count - 1) / (last - first):.1f} a second), "
+                f"{self.frames_shown} video frames, {pauses} pauses over 0.1 s, the longest {longest * 1000:.0f} ms")
+
     def shut(self) -> None:
         """Stops the video and lets go of everything the stage holds."""
+        log.info("full screen: %s", self.smoothness())
         self.timer.stop()
         self.cursor_timer.stop()
         self.question_timer.stop()
@@ -872,25 +966,37 @@ class SceneWindow(QOpenGLWindow):
         if self.player is not None:
             self.player.leave(self)
             self.player = None
-        if self.context() is not None and (self.layer is not None or self.intro_layer is not None):
+        if self.context() is not None and (self.layer is not None or self.intro_layer is not None
+                                           or self.depth_layer is not None):
             self.makeCurrent()
-            for layer in (self.layer, self.intro_layer):
-                if layer is not None:
+            for layer in (self.layer, self.intro_layer, self.depth_layer):
+                if layer is not None and layer.program is not None:
                     layer.destroy()
             self.doneCurrent()
-        self.layer = self.intro_layer = None
+        elif self.depth_layer is not None and self.depth_layer.depth_frames is not None:
+            self.depth_layer.depth_frames.close()
+        self.layer = self.intro_layer = self.depth_layer = None
         self.close()
         self.deleteLater()  # by Qt, now: never later by the garbage collector (see the top of this file)
 
     # Drawing
 
     def initializeGL(self) -> None:
+        if self.depth_layer is not None and not self.depth_layer.create():
+            log.warning("3D: the card could not draw it: %s flat instead",
+                        "the still" if self.still is not None else "the video")
+            if self.depth_layer.depth_frames is not None:
+                self.depth_layer.depth_frames.close()
+            self.depth_layer = None
+            if self.still is None and self.video is not None and self.decoder is not None:
+                self.layer = VideoLayer(self.video.width, self.video.height)  # the video as it always was
         if self.layer is not None and not self.layer.create():
             self.layer = None  # the picture loop instead, if there is one
             if self.decoder is not None:
                 self.decoder.stop()
                 self.decoder = None
-        if self.intro_layer is not None and (self.layer is None or not self.intro_layer.create()):
+        if self.intro_layer is not None and ((self.layer is None and self.depth_layer is None)
+                                             or not self.intro_layer.create()):
             self._end_intro()
 
     def paintGL(self) -> None:
@@ -913,25 +1019,22 @@ class SceneWindow(QOpenGLWindow):
         if self.intro_phase is not None:
             self._draw_intro(painter, functions, width, height)
             return
-        if self.layer is not None:
-            frame = self.decoder.take() if self.decoder is not None else None
+        if self.layer is not None or self.depth_layer is not None:
             painter.beginNativePainting()
-            if frame is not None:
-                self.layer.upload(functions, frame)
-                self.frames_shown += 1
-            if self.layer.has_frame:
-                self.layer.draw(functions, width, height, self.state)
-            else:
+            if not self._draw_base(functions, width, height):
                 functions.glClearColor(0, 0, 0, 1)
                 functions.glClear(0x4000)  # GL_COLOR_BUFFER_BIT
             painter.endNativePainting()
+            self._look_at_pace()
         else:
             self._draw_picture(painter)
         if self.instruments is not None:
             readings = self.gatherer.readings() if self.gatherer is not None else Readings()
-            self.instruments.draw(painter, self.width(), self.height(), readings, self.state.claude, ratio)
+            self.instruments.draw(painter, self.width(), self.height(), readings, self.state.claude, ratio,
+                                  budget=1)  # one panel a frame: never all of them in one (see InstrumentsView.draw)
             self._draw_editing(painter)
         self._draw_bar(painter)
+        self._draw_note(painter)
         self._draw_shown_picture(painter)
         self._draw_question(painter)
         self._draw_subtitles(painter)
@@ -968,11 +1071,18 @@ class SceneWindow(QOpenGLWindow):
         screen meanwhile."""
         now = self.clock()
         frame = self.intro_decoder.take()
+        if self.instruments is not None:  # their pictures made ready meanwhile, one a frame: none missing after it
+            readings = self.gatherer.readings() if self.gatherer is not None else Readings()
+            self.instruments.draw(None, self.width(), self.height(), readings, self.state.claude,
+                                  self.devicePixelRatio(), budget=1)
         painter.beginNativePainting()
         if frame is not None:
             self.intro_layer.upload(functions, frame)
+            self.intro_frames += 1
+        blend_frames = round(INTRO_FADE_SECONDS * self.intro_fps)
         if self.intro_phase == "playing" and (
                 self.intro_decoder.finished
+                or (self.intro_length and self.intro_frames >= self.intro_length - blend_frames)
                 or (not self.intro_layer.has_frame and now - self.intro_since > INTRO_WAIT_SECONDS)):
             self.skip_intro()
         if self.intro_layer.has_frame:
@@ -982,11 +1092,7 @@ class SceneWindow(QOpenGLWindow):
             functions.glClear(0x4000)
         if self.intro_phase == "fading":
             share = min(1.0, (now - self.intro_since) / INTRO_FADE_SECONDS)
-            loop_frame = self.decoder.take() if self.decoder is not None else None
-            if loop_frame is not None:
-                self.layer.upload(functions, loop_frame)
-            if self.layer.has_frame:
-                self.layer.draw(functions, width, height, self.state, opacity=share)
+            self._draw_base(functions, width, height, opacity=share)
             if share >= 1.0:
                 self._end_intro()
         painter.endNativePainting()
@@ -1000,16 +1106,77 @@ class SceneWindow(QOpenGLWindow):
     def _end_intro(self) -> None:
         self.intro_phase = None
         if self.intro_decoder is not None:
-            self.intro_decoder.stop()
+            # Stopped on a thread of its own: ending its process and its reading took the stage 0.1 s, a jolt just as
+            # the stage's own video took over (2026-11-27).
+            threading.Thread(target=self.intro_decoder.stop, name="intro-stop", daemon=True).start()
             self.intro_decoder = None
         if self.intro_layer is not None and self.context() is not None and self.intro_layer.program is not None:
             self.intro_layer.destroy()  # (called while drawing: the context is current)
         self.intro_layer = None
 
+    def _draw_base(self, functions, width: int, height: int, opacity: float = 1.0) -> bool:
+        """The stage's video or still (in 3D where it is on), with the video's next frame if one is ready; False when
+        there is nothing to draw yet."""
+        frame = self.decoder.take() if self.decoder is not None else None
+        if self.depth_layer is not None:
+            if frame is not None:
+                self.depth_layer.upload(functions, frame)
+                self.frames_shown += 1
+            if not self.depth_layer.has_frame:
+                return False
+            self.depth_layer.draw(functions, width, height, self.state.glow * GLOW_SHARE,
+                                  QColor(COLORS.get(self.state.glow_color, COLORS["accent"])), VEIL, opacity,
+                                  voice=self.state.glow)
+            return True
+        if frame is not None:
+            self.layer.upload(functions, frame)
+            self.frames_shown += 1
+        if not self.layer.has_frame:
+            return False
+        self.layer.draw(functions, width, height, self.state, opacity=opacity)
+        return True
+
+    def _look_at_pace(self) -> None:
+        """With 3D on: a card that gives far fewer frames than the stage asks for is too slow for it. The 3D goes off
+        there (the stage as it always was), the log and the stage say so. Looked at once a second."""
+        layer = self.depth_layer
+        now = time.monotonic()
+        if layer is None or not layer.on or len(self._swaps) < 5 or now - getattr(self, "_pace_looked", 0.0) < 1.0:
+            return
+        self._pace_looked = now
+        since = getattr(self, "_pace_since", None)
+        if since is None:
+            self._pace_since = (now, self._swaps[2])
+            return
+        started, counted = since
+        if now - started < SLOW_AFTER_SECONDS:
+            return
+        asked = (now - started) * 1000 / max(1, self.timer.interval())
+        got = self._swaps[2] - counted
+        self._pace_since = (now, self._swaps[2])
+        if got < asked * SLOW_SHARE:
+            layer.on = False
+            self.note = ("3D is off: this graphics card is too slow for it.", self.clock() + NOTE_SECONDS)
+            log.warning("3D: %d frames drawn of %d asked for: off, too slow for this card", got, round(asked))
+
+    def _draw_note(self, painter: QPainter) -> None:
+        if self.note is None or self.clock() > self.note[1]:
+            self.note = None
+            return
+        font = _font(max(14, round(self.height() * 0.018)))
+        painter.setFont(font)
+        painter.setPen(QColor(236, 242, 255, 230))
+        rect = QRectF(0, self.height() * 0.62, self.width(), self.height() * 0.06)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.note[0])
+
     def _draw_picture(self, painter: QPainter) -> None:
-        """Without the card's decoder: the console's picture loop, veiled and glowing as the video would be."""
+        """Without the card's decoder: the console's picture loop (or the still, flat), veiled and glowing as the video
+        would be."""
         painter.fillRect(QRectF(0, 0, self.width(), self.height()), Qt.GlobalColor.black)
-        image = self.player.image() if self.player is not None else QImage()
+        if self.still is not None and self._still_image is None:
+            self._still_image = QImage(str(self.still.picture))
+        image = (self._still_image if self._still_image is not None else
+                 self.player.image() if self.player is not None else QImage())
         if not image.isNull():
             sx, sy = cover_scale(self.width(), self.height(), image.width(), image.height())
             w, h = self.width() / sx, self.height() / sy
@@ -1530,8 +1697,10 @@ def make_scene(leave, state: SceneState, settings: dict, background: str):
     """The stage as chosen in Settings: its video on the chosen card when the card's decoder can be used, else the
     console's picture loop of the same video."""
     available = videos()
-    kind = scene_kind(chosen_video(settings), background, available)
-    video = available.get(kind) if kind else None
+    pictures_there = stills()
+    kind = scene_kind(chosen_video(settings), background, {**available, **pictures_there})
+    still = pictures_there.get(kind) if kind else None
+    video = available.get(kind) if kind and still is None else None
     video_decoder = None
     if video is not None and decoding.available():
         card = video_decoder_card(settings)
@@ -1540,7 +1709,7 @@ def make_scene(leave, state: SceneState, settings: dict, background: str):
     loop_kind = kind if kind in LOOPS else background
     intro = None
     chosen = intros().get(chosen_intro(settings))
-    if chosen is not None and video_decoder is not None:
+    if chosen is not None and (video_decoder is not None or (still is not None and decoding.available())):
         intro = (chosen, decoding.LoopDecoder(chosen.path, chosen.width, chosen.height, video_decoder_card(settings),
                                               nvidia_decoder=decoding.has_element("nvh264dec"), loop=False))
     from voice_console import shelves as shelves_module
@@ -1558,7 +1727,7 @@ def make_scene(leave, state: SceneState, settings: dict, background: str):
         if sys.platform.startswith("linux"):
             from voice_console.session_bus import SessionBus
             bus = SessionBus  # the music playing (MPRIS)
-        gatherer = Gatherer(settings, claude=lambda: state.record, bus_factory=bus)
+        gatherer = Gatherer(settings, claude=lambda: state.record, bus_factory=bus, routines=lambda: state.routines)
     actions = stage_actions.StageActions(settings, state.save, view, apps, theme)
     first_lines = None
     if settings.get("firstWordsRead") is not True:
@@ -1566,7 +1735,8 @@ def make_scene(leave, state: SceneState, settings: dict, background: str):
     return SceneWindow(leave, state, video if video_decoder else None, video_decoder, loop_kind,
                        bar_room(chosen_bar(settings)), subtitles=subtitles_on(settings),
                        bar_size=chosen_size(settings, "barSize"), subtitle_size=chosen_size(settings, "subtitleSize"),
-                       intro=intro, instruments=(view, gatherer), actions=actions, first_lines=first_lines)
+                       intro=intro, instruments=(view, gatherer), actions=actions, first_lines=first_lines,
+                       still=still, depth=depth_on(settings))
 
 
 def video_decoder_card(settings: dict):

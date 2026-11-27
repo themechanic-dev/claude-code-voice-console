@@ -21,10 +21,10 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QFont, QGuiApplication, QKeySequence
+from PySide6.QtGui import QFont, QFontMetrics, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-                               QListWidgetItem, QMainWindow, QMenu, QPushButton, QScrollArea, QSlider, QVBoxLayout,
-                               QWidget)
+                               QListWidgetItem, QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSlider,
+                               QVBoxLayout, QWidget)
 
 from voice_console import (APP_NAME, autostart, chat_status, dictations, mic_volume, monitors, place, received, theme,
                            transcript, voice_choice)
@@ -46,6 +46,7 @@ from voice_console.phone_card import PhoneCard
 from voice_console.place import PLACE_FILE
 from voice_console.sessions import Chat, ChatReader, on_air
 from voice_console.reopen import chat_link, claude_app_pids, open_link
+from voice_console.routines import FAULT, OFF, RUNNING, WAITING, Routine, RoutineWatch, state_words
 from voice_console.settings import SettingsDialog
 from voice_console.voice_route import COMPUTER, PHONE, heard_from
 from voice_console.setup_window import SetupWindow
@@ -171,6 +172,137 @@ class ChatRow(QWidget):
                         if entry.app_id is not None else "Shows its conversation.")
 
 
+class Elided(QLabel):
+    """A line of words cut with … where its room ends, whatever the room."""
+
+    def __init__(self):
+        super().__init__()
+        self.full = ""
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_full(self, text: str) -> None:
+        self.full = text
+        self._cut()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._cut()
+
+    def _cut(self) -> None:
+        self.setText(QFontMetrics(self.font()).elidedText(self.full, Qt.TextElideMode.ElideRight, max(0, self.width())))
+
+
+class Clickable(QWidget):
+    """A row that answers a click: a press and a let-go on it, without moving between them."""
+
+    def __init__(self, clicked):
+        super().__init__()
+        self.clicked = clicked
+        self._press = None
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press = (event.globalPosition().toPoint(), time.monotonic())
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        pressed, self._press = self._press, None
+        if (event.button() == Qt.MouseButton.LeftButton and pressed is not None
+                and self.rect().contains(event.position().toPoint())
+                and (event.globalPosition().toPoint() - pressed[0]).manhattanLength() <= CLICK_TRAVEL
+                and time.monotonic() - pressed[1] <= CLICK_SECONDS):
+            self.clicked()
+        super().mouseReleaseEvent(event)
+
+
+def routines_line(found: list[Routine], now: float) -> str:
+    """The folded routines in a line: the one that matters most (running, else in trouble, else the next to start;
+    the list comes in that order) and how it stands."""
+    if not found:
+        return ""
+    focus = found[0]
+    if focus.status == OFF:
+        return "all off"
+    return f"{focus.name} · {'needs a look' if focus.status == FAULT else state_words(focus, now)}"
+
+
+class RoutineRow(QWidget):
+    """One routine of the Claude app: a dot (green while it runs, red when it needs a look, blue while it waits, a
+    ring when it is off), its name, how long it has run or when it starts next, and under it what is wrong, or what
+    its last run waits for, or its schedule (not in the close room). A click opens its last run in the Claude app."""
+
+    def __init__(self, routine: Routine, now: float, compact: bool, opened=None):
+        super().__init__()
+        c = theme.colors()
+        self.routine = routine
+        self.opened = opened
+        self._press = None
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(2, 3, 2, 3)
+        layout.setSpacing(10)
+        mark = QLabel()
+        color = {RUNNING: c.success, FAULT: c.danger, WAITING: c.accent}.get(routine.status)
+        mark.setPixmap(dot(color) if color else ring(c.dim))
+        mark.setFixedWidth(12)
+        mark.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        mark.setContentsMargins(0, 4, 0, 0)
+        layout.addWidget(mark)
+        lines = QVBoxLayout()
+        lines.setSpacing(1)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.name_label = QLabel(routine.name)
+        self.name_label.setWordWrap(True)
+        if routine.status == OFF:
+            self.name_label.setObjectName("dim")
+        top.addWidget(self.name_label, 1)
+        self.state_label = QLabel()
+        if routine.status == RUNNING:
+            self.state_label.setObjectName("doing")
+            self.state_label.setProperty("state", "working")
+        else:
+            self.state_label.setObjectName("problem" if routine.status == FAULT else "caption")
+        top.addWidget(self.state_label, 0, Qt.AlignmentFlag.AlignTop)
+        lines.addLayout(top)
+        under = (routine.reason if routine.status == FAULT else
+                 f"Waits for you: {routine.attention}" if routine.attention else
+                 "" if compact else routine.schedule)
+        self.detail_label = QLabel(under)
+        self.detail_label.setObjectName("problem" if routine.status == FAULT else "caption")
+        self.detail_label.setWordWrap(True)
+        self.detail_label.setVisible(bool(under))
+        lines.addWidget(self.detail_label)
+        layout.addLayout(lines, 1)
+        self.update_state(routine, now)
+        if routine.chat:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip(f"{routine.schedule}. A click opens its last run in the Claude app.")
+        else:
+            self.setToolTip(f"{routine.schedule}. Its last run is not there to open: it has not run yet, or that chat "
+                            "was archived in the Claude app.")
+
+    def update_state(self, routine: Routine, now: float) -> None:
+        """The words beside the name, again: the countdown goes on between two readings."""
+        self.routine = routine
+        self.state_label.setText("needs a look" if routine.status == FAULT else state_words(routine, now))
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press = (event.globalPosition().toPoint(), time.monotonic())
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        pressed, self._press = self._press, None
+        if (event.button() == Qt.MouseButton.LeftButton and pressed is not None and self.routine.chat
+                and self.rect().contains(event.position().toPoint())
+                and (event.globalPosition().toPoint() - pressed[0]).manhattanLength() <= CLICK_TRAVEL
+                and time.monotonic() - pressed[1] <= CLICK_SECONDS and self.opened is not None):
+            self.opened(self.routine)
+        super().mouseReleaseEvent(event)
+
+
 class ProjectRow(QWidget):
     """A project's line above its chats: ▾ open or ▸ folded, its name, where it is when another project has the same
     name, and how many chats it holds (and run)."""
@@ -211,7 +343,8 @@ class MainWindow(QMainWindow):
                  autostart_file: Path | None = None, place_file: Path | None = None,
                  catalog: AppCatalog | None = None, open_chat=None, chats_file: Path | None = None,
                  dictation_key=None, dictation_recorder=None, scene_factory=None,
-                 heard: dictations.History | None = None, activity: ActivityWatch | None = None):
+                 heard: dictations.History | None = None, activity: ActivityWatch | None = None,
+                 routines: RoutineWatch | None = None):
         """`meters`: what measures the voices for the graphs; None leaves the graphs still (tests, pictures).
         `link`: the phone link; None leaves the Phone card out. `sounds`: what ducks the other sounds around the voices
         (ducking.OtherSounds); None leaves its controls out (no PipeWire). `look`: the file that remembers whether the
@@ -225,7 +358,9 @@ class MainWindow(QMainWindow):
         dictation (dictation_ui.py; the desktop's and the microphone's, by default). `scene_factory(leave, state,
         settings, background)`: makes the full screen's stage (scene.make_scene by default; tests give their own).
         `heard`: what Spokenly writes down (dictations.History; Spokenly's own history by default, none without a
-        screen). `activity`: what tells what Claude does in each running chat (chat_status.ActivityWatch)."""
+        screen). `activity`: what tells what Claude does in each running chat (chat_status.ActivityWatch).
+        `routines`: what reads the Claude app's routines (routines.RoutineWatch; the real ones, read on a thread of
+        its own, for a window on a screen; none in tests unless they give one)."""
         super().__init__()
         self.folder = folder
         self.look = look if look is not None else config_folder() / LOOK_FILE
@@ -461,6 +596,38 @@ class MainWindow(QMainWindow):
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.chats_block = block(heading("Chats"), (self.chat_list, 1), (self.empty, 1))
 
+        # The Claude app's routines (routines.py): the card shows only when there are some.
+        if routines is None and QGuiApplication.platformName() != "offscreen":
+            routines = RoutineWatch()
+            routines.start()
+        self.routine_watch = routines
+        routines_card = QFrame()
+        routines_card.setObjectName("card")
+        self.routines_layout = QVBoxLayout(routines_card)
+        self.routines_layout.setContentsMargins(16, 10, 16, 10)
+        self.routines_layout.setSpacing(2)
+        self.routines_card = routines_card
+        # Its heading folds it to one line, and opens it again (remembered; a short window starts with it folded).
+        header = Clickable(self.toggle_routines)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(6)
+        self.routines_arrow = QLabel("▾")
+        self.routines_arrow.setObjectName("heading")
+        header_layout.addWidget(self.routines_arrow)
+        header_layout.addWidget(heading("Routines"))
+        self.routines_note = Elided()
+        self.routines_note.setObjectName("headingNote")
+        header_layout.addWidget(self.routines_note, 1)
+        self.routines_header = header
+        self.routines_folded: bool | None = self._read_chats_file().get("routinesFolded")  # None: not chosen yet
+        if not isinstance(self.routines_folded, bool):
+            self.routines_folded = None
+        self.routines_block = block(header, routines_card)
+        self.routines_block.hide()
+        self.routine_rows: list[RoutineRow] = []
+        self._routines_shape: tuple | None = None
+
         self.reopener = reopener
         self.autostart_file = autostart_file or autostart.entry_file()
         # Pictures and tests (no screen) never write the real window's place unless given a file of their own.
@@ -588,11 +755,16 @@ class MainWindow(QMainWindow):
         return self.help
 
     def arrange(self, count: int) -> None:
-        """Puts the cards in `count` columns side by side. Narrow: one column, as the console always was. Two: the
-        phone and the chats on the left, the sound on the right. Three: the phone, the chats, the sound."""
-        plans = {1: [[self.phone_block, self.air_block, self.voices_block, self.mixer_block, self.chats_block]],
-                 2: [[self.phone_block, self.air_block, self.chats_block], [self.voices_block, self.mixer_block]],
-                 3: [[self.phone_block], [self.air_block, self.chats_block], [self.voices_block, self.mixer_block]]}
+        """Puts the cards in `count` columns side by side. Narrow: one column, as the console always was, the routines
+        under the chats. Two: the phone and the chats on the left, the sound and the routines on the right. Three:
+        the phone and the routines, the chats, the sound (with no phone, two: the routines go under the sound)."""
+        plans = {1: [[self.phone_block, self.air_block, self.voices_block, self.mixer_block, self.chats_block,
+                      self.routines_block]],
+                 2: [[self.phone_block, self.air_block, self.chats_block],
+                     [self.voices_block, self.mixer_block, self.routines_block]],
+                 3: [[self.phone_block, self.routines_block], [self.air_block, self.chats_block],
+                     [self.voices_block, self.mixer_block]] if self.phone_block is not None else
+                    [[self.air_block, self.chats_block], [self.voices_block, self.mixer_block, self.routines_block]]}
         plan = [blocks for blocks in ([b for b in column if b is not None] for column in plans[count]) if blocks]
         self.take_blocks()
         for blocks in plan:
@@ -640,6 +812,7 @@ class MainWindow(QMainWindow):
         self._before_scene = self.saveGeometry()
         self.scene_state = SceneState()
         self.scene_state.on_air = self._on_air
+        self.scene_state.routines = self.routine_watch.latest() if self.routine_watch is not None else None
         self.scene_state.save = lambda **changes: write_settings(self.scene_file, **changes)
         self.scene_state.answer = self.answer_from_stage
         self.tell_stage(on_air(self.reader.read()))
@@ -814,9 +987,13 @@ class MainWindow(QMainWindow):
         self.page_layout.setSpacing(gap)
         for i in range(self.columns.count()):
             self.columns.itemAt(i).layout().setSpacing(gap)
-        for piece in (self.phone_block, self.air_block, self.voices_block, self.mixer_block, self.chats_block):
+        for piece in (self.phone_block, self.air_block, self.voices_block, self.mixer_block, self.chats_block,
+                      self.routines_block):
             if piece is not None:
                 piece.layout().setSpacing(4 if on else 12)
+        self.routines_layout.setContentsMargins(*((12, 6, 12, 6) if on else (16, 10, 16, 10)))
+        if self.routines_folded is None and self.routine_watch is not None:
+            self._show_routines(time.time())  # folded or open with the room, until the person chooses
         self.air_layout.setContentsMargins(*((12, 8, 12, 8) if on else (16, 14, 16, 14)))
         self.air_layout.setSpacing(2 if on else 6)
         self.air_when.setVisible(not on)
@@ -1097,6 +1274,7 @@ class MainWindow(QMainWindow):
                 e.on_air and chat_key(e) == self._opening[0] for p in projects for e in p.chats)):
             self._opening = None
         self._projects = projects
+        self._show_routines(now)
         self.look_at_dictations(chats, top)
         self.deliver_for_claude()
         if self.reopener is not None:
@@ -1160,6 +1338,49 @@ class MainWindow(QMainWindow):
         self.chat_list.verticalScrollBar().setValue(scrolled)
         self.chat_list.setVisible(bool(projects))
         self.empty.setVisible(not projects)
+
+    def _show_routines(self, now: float) -> None:
+        """The routines as last read: their card, and the full screen's panel. The rows are made again only when what
+        they say changes; their countdowns go on each second."""
+        found = self.routine_watch.latest() if self.routine_watch is not None else None
+        self.scene_state.routines = found
+        found = found or []
+        shape = (tuple((r.key, r.name, r.status, r.reason, r.attention, r.schedule, r.chat) for r in found),
+                 self.compact, theme.is_dark())
+        if shape != self._routines_shape:
+            self._routines_shape = shape
+            for row in self.routine_rows:
+                self.routines_layout.removeWidget(row)
+                row.deleteLater()
+            self.routine_rows = [RoutineRow(r, now, self.compact, self.open_routine) for r in found]
+            for row in self.routine_rows:
+                self.routines_layout.addWidget(row)
+        else:
+            for row, routine in zip(self.routine_rows, found):
+                row.update_state(routine, now)
+        folded = self.routines_are_folded()
+        self.routines_card.setVisible(not folded)
+        self.routines_arrow.setText("▸" if folded else "▾")
+        self.routines_note.set_full(routines_line(found, now) if folded else "")
+        self.routines_header.setToolTip("Shows every routine." if folded else
+                                        "Folds the routines to one line: the one that matters most.")
+        self.routines_block.setVisible(bool(found))
+
+    def routines_are_folded(self) -> bool:
+        """Folded as the person left them; until they choose, folded while the window is short (its close room)."""
+        return self.routines_folded if self.routines_folded is not None else self.compact
+
+    def toggle_routines(self) -> None:
+        """A click on the routines' heading: folded to one line, or open again; remembered for the next start."""
+        self.routines_folded = not self.routines_are_folded()
+        self._write_chats_file()
+        self._show_routines(time.time())
+
+    def open_routine(self, routine: Routine) -> None:
+        """A click on a routine: its last run's chat, in the Claude app."""
+        if routine.chat:
+            log.info("routines: opening the last run of %s", routine.key)
+            self.open_chat(routine.chat)
 
     def _add_row(self, row: QWidget, width: int) -> None:
         item = QListWidgetItem()
@@ -1428,21 +1649,31 @@ class MainWindow(QMainWindow):
     def fold(self, key: str, folded: bool) -> None:
         """Folds a project (only its line shows) or opens it again; remembered for the next start."""
         self.folded = self.folded | {key} if folded else self.folded - {key}
+        self._write_chats_file()
+        self.refresh(force=True)
+
+    def _write_chats_file(self) -> None:
+        """What is folded, kept for the next start: the projects, and the routines once the person chose."""
+        data = {"folded": sorted(self.folded)}
+        if getattr(self, "routines_folded", None) is not None:
+            data["routinesFolded"] = self.routines_folded
         try:
             self.chats_file.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.chats_file.with_name(self.chats_file.name + ".tmp")
-            temporary.write_text(json.dumps({"folded": sorted(self.folded)}, ensure_ascii=False), encoding="utf-8")
+            temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             temporary.replace(self.chats_file)
         except OSError:
-            pass  # only a convenience: it opens unfolded next time
-        self.refresh(force=True)
+            pass  # only a convenience: it opens as before next time
 
-    def _read_folded(self) -> frozenset[str]:
+    def _read_chats_file(self) -> dict:
         try:
             data = json.loads(self.chats_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return frozenset()
-        folded = data.get("folded") if isinstance(data, dict) else None
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _read_folded(self) -> frozenset[str]:
+        folded = self._read_chats_file().get("folded")
         return frozenset(f for f in folded if isinstance(f, str)) if isinstance(folded, list) else frozenset()
 
     def rows(self) -> list[ChatRow]:

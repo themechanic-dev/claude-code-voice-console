@@ -3,8 +3,9 @@ light edge, drawn for the stage at any size (everything is measured for a 1440-l
 
 Two layouts, chosen in Settings: "corners" — the computer top left (the processor and each card as a ring, memory and
 disk as bars, the network as a minute's graph), the time and the weather top right, what Claude is doing bottom left,
-the market and the music bottom right; "strip" — one thin line of numbers along the top, under the subtitles, with
-what Claude is doing bottom left. The bar keeps the bottom's middle. The shelves of apps (shelves.py) stand at the
+the market and the music bottom right, and the Claude app's routines in a small panel on the right, by the clock or
+the market where nothing else stands (only when there are routines); "strip" — one thin line of numbers along the top,
+under the subtitles, the next routine among them, with what Claude is doing bottom left. The bar keeps the bottom's middle. The shelves of apps (shelves.py) stand at the
 left and the right edges, in the middle.
 
 Every panel and shelf can be moved and sized on the stage (its pencil, scene.py); where the person left each is kept in
@@ -23,7 +24,9 @@ from math import cos, pi, sin
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 
+from voice_console import routines as routines_words
 from voice_console.instruments import CORNERS, STRIP, Readings
+from voice_console.routines import FAULT, OFF, RUNNING
 
 DESIGN_HEIGHT = 1440.0  # what the measures below are for
 ACCENT = QColor("#3584e4")
@@ -41,7 +44,10 @@ CORNER_SCALE = 0.85  # the corners' panels, and Claude's, before the person size
 SHELF_WIDTH, TILE, SHELF_PAD = 112, 84, 14  # a shelf: its width, the room for one app, its edges
 SHELF_MIDDLE = 0.585  # of the screen's height: the middle of the room between the corners' panels
 SCALE_LEAST, SCALE_MOST = 0.4, 2.0
-EDITABLE = ("computer", "clock", "claude", "market", "strip", "shelf-left", "shelf-right")
+EDITABLE = ("computer", "clock", "claude", "market", "routines", "strip", "shelf-left", "shelf-right")
+ROUTINES_SIZE = (520, 128)  # the routines' small panel: as wide as the clock's and the market's
+ROUTINE_DOTS = 12  # dots drawn at most, one for each routine
+ROUTINE_COLORS = {RUNNING: SUCCESS, FAULT: DANGER, OFF: DIM}  # waiting: ACCENT
 QUOTES = ("USDT", "USDC", "BUSD", "USD", "EUR", "BTC", "ETH")
 
 
@@ -444,6 +450,59 @@ def draw_market_music(pen: Pen, readings: Readings, claude: Claude, now: float, 
         pen.text(right, y + 108, clock_time(music.length), 16, DIM, right=True)
 
 
+def routine_color(routine) -> QColor:
+    return ROUTINE_COLORS.get(routine.status, ACCENT)
+
+
+def draw_routines(pen: Pen, found: list, now: float) -> None:
+    """The routines, small: the one that matters most (running, else in trouble, else the next to start; the list
+    comes in that order) with how long it has run or when it starts, and a dot for each routine under it."""
+    w, h = ROUTINES_SIZE
+    running = sum(r.status == RUNNING for r in found)
+    on = sum(r.status != OFF for r in found)
+    note = f"{running} running" if running else (f"{on} of {len(found)} on" if on != len(found) else
+                                                 f"{len(found)}")
+    glass(pen, w, h, "ROUTINES", note)
+    p, u = pen.p, pen.u
+    x, right = 28, w - 28
+    focus = found[0] if found else None
+    if focus is None or focus.status == OFF:
+        pen.text(x, 54, "All routines are off" if found else "No routines", 23, DIM, QFont.Weight.DemiBold)
+    else:
+        color = routine_color(focus)
+        y = 54
+        halo = QColor(color)
+        halo.setAlpha(70)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(QPointF((x + 9) * u, (y + 14) * u), 13 * u, 13 * u)
+        p.setBrush(color)
+        p.drawEllipse(QPointF((x + 9) * u, (y + 14) * u), 7 * u, 7 * u)
+        state = "needs a look" if focus.status == FAULT else routines_words.state_words(focus, now)
+        taken = pen.text(right, y + 2, state, 21, SUCCESS if focus.status == RUNNING else
+                         DANGER if focus.status == FAULT else TEXT, QFont.Weight.DemiBold, right=True)
+        pen.text(x + 34, y, focus.name, 23, TEXT, QFont.Weight.DemiBold, most=right - x - 34 - taken - 16)
+    y = 100
+    shown = found[:ROUTINE_DOTS]
+    for i, routine in enumerate(shown):
+        center = QPointF((x + 7 + i * 22) * u, y * u)
+        color = routine_color(routine)
+        if routine.status == OFF:
+            p.setPen(QPen(color, max(1.0, 1.6 * u)))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(center, 5.5 * u, 5.5 * u)
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color)
+            p.drawEllipse(center, 6.5 * u, 6.5 * u)
+    after = x + len(shown) * 22 + 10
+    if len(found) > len(shown):
+        after += pen.text(after, y - 11, f"+{len(found) - len(shown)}", 16, DIM) + 10
+    if focus is not None:
+        words = focus.reason if focus.status == FAULT else focus.schedule
+        pen.text(right, y - 11, words, 16, SOFT if focus.status == FAULT else DIM, right=True, most=right - after - 6)
+
+
 def strip_items(readings: Readings, wanted: set[str], city: bool, now: float) -> list[tuple[str, str]]:
     items = []
     computer = readings.computer
@@ -469,6 +528,10 @@ def strip_items(readings: Readings, wanted: set[str], city: bool, now: float) ->
         items.append(("TIME", time.strftime("%H:%M", time.localtime(now))))
     if "music" in wanted and readings.music is not None:
         items.append(("NOW PLAYING" if readings.music.playing else "PAUSED", readings.music.title))
+    if "routines" in wanted and readings.routines and readings.routines[0].status != OFF:
+        focus = readings.routines[0]
+        state = "needs a look" if focus.status == FAULT else routines_words.state_words(focus, now)
+        items.append(("ROUTINE", f"{focus.name}  {state}"))
     return items
 
 
@@ -558,7 +621,8 @@ class InstrumentsView:
         self.shelves = {side: list(apps) for side, apps in (shelves or {}).items()}
         self.clock = clock
         self.hovered: tuple[str, int] | None = None  # a shelf's app (or its +) under the pointer: ("left", index)
-        self._cache: dict[str, tuple[tuple, QImage]] = {}
+        self.has_routines = False  # the Claude app has routines, as last read: their panel stands only then
+        self._cache: dict[str, tuple[tuple, QImage, float]] = {}  # name: (what it shows, its picture, when drawn)
 
     def names(self) -> list[str]:
         """What stands on the stage, in the order drawn (the last on top)."""
@@ -569,6 +633,8 @@ class InstrumentsView:
             out += [name for name in ("computer", "clock") if name in self.wanted]
             if market_music_height(self.wanted):
                 out.append("market")
+            if "routines" in self.wanted and self.has_routines:
+                out.append("routines")
         if "claude" in self.wanted and self.layout in (CORNERS, STRIP):
             out.append("claude")
         out += [f"shelf-{side}" for side in ("left", "right") if side in self.shelves]
@@ -584,6 +650,8 @@ class InstrumentsView:
             return 520, market_music_height(self.wanted)
         if name == "claude":
             return 640, 420
+        if name == "routines":
+            return ROUTINES_SIZE
         if name == "strip":
             return (width / (height / DESIGN_HEIGHT) - 2 * MARGIN) / scale, 92
         return SHELF_WIDTH, shelf_height(len(self.shelves.get(name.split("-", 1)[1], [])))
@@ -607,7 +675,11 @@ class InstrumentsView:
         one of the design's)."""
         out = []
         base = height / DESIGN_HEIGHT
+        routines_at = None
         for name in self.names():
+            if name == "routines" and name not in self.kept:
+                routines_at = len(out)  # placed once the others are: where none of them stands
+                continue
             if name in self.kept:
                 x_share, y_share, scale = self.kept[name]
                 x, y = x_share * width, y_share * height
@@ -618,7 +690,49 @@ class InstrumentsView:
             x = max(0.0, min(width - w, x))
             y = max(0.0, min(height - h, y))
             out.append((name, QRectF(x, y, w, h), unit))
+        if routines_at is not None:
+            out.insert(routines_at, self._routines_place(width, height, out))
         return out
+
+    def _routines_place(self, width: float, height: float,
+                        others: list[tuple[str, QRectF, float]]) -> tuple[str, QRectF, float]:
+        """Where the routines' panel goes before the person moves it: under the clock, else above the market, else
+        left of the clock (each where the person left it, at its size), the first of these where no other panel or
+        shelf stands; under the clock when none is free."""
+        base = height / DESIGN_HEIGHT
+        rects = {name: (rect, unit) for name, rect, unit in others}
+        clock, market = rects.get("clock"), rects.get("market")
+        gap = 24 * base
+        edge = width - MARGIN * base
+
+        def size(unit: float) -> tuple[float, float]:
+            return ROUTINES_SIZE[0] * unit, ROUTINES_SIZE[1] * unit
+
+        spots = []  # (left, top, unit)
+        if clock is not None:
+            w, h = size(clock[1])
+            spots.append((clock[0].right() - w, clock[0].bottom() + gap, clock[1]))
+        else:
+            w, h = size(base * CORNER_SCALE)
+            spots.append((edge - w, TOP * base, base * CORNER_SCALE))
+        if market is not None:
+            w, h = size(market[1])
+            spots.append((market[0].right() - w, market[0].top() - gap - h, market[1]))
+        else:
+            w, h = size(base * CORNER_SCALE)
+            spots.append((edge - w, height - MARGIN * base - h, base * CORNER_SCALE))
+        if clock is not None:
+            w, h = size(clock[1])
+            spots.append((clock[0].left() - gap - w, clock[0].top(), clock[1]))
+        placed = []
+        for x, y, unit in spots:
+            w, h = size(unit)
+            rect = QRectF(max(0.0, min(width - w, x)), max(0.0, min(height - h, y)), w, h)
+            placed.append((rect, unit))
+            room = rect.adjusted(-gap / 2, -gap / 2, gap / 2, gap / 2)
+            if not any(room.intersects(other) for _, other, _ in others):
+                return "routines", rect, unit
+        return "routines", placed[0][0], placed[0][1]
 
     def keep(self, name: str, rect: QRectF, unit: float, width: float, height: float) -> None:
         """The person moved or sized a panel: kept as shares of the screen, and its scale."""
@@ -643,11 +757,20 @@ class InstrumentsView:
         count = len(self.shelves.get(side, []))
         return (side, index) if 0 <= index <= count else None
 
-    def draw(self, painter: QPainter, width: float, height: float, readings: Readings, claude: Claude,
-             ratio: float = 1.0) -> None:
+    def draw(self, painter: QPainter | None, width: float, height: float, readings: Readings, claude: Claude,
+             ratio: float = 1.0, budget: int | None = None) -> None:
+        """Lays the panels and shelves down, each drawn again when what it shows changed. `budget`: how many may be
+        drawn again this time at most (None: all); the others keep their last picture a few frames more, so that the
+        stage's frame where everything changes (each second) costs one panel, not all of them (at 4K they took 16-60
+        ms together, more than a frame of the video, 2026-11-27). The one never drawn goes first, then the one whose
+        size changed (the one being sized), then the one drawn longest ago. With no `painter`, the pictures are only
+        made ready (during the intro, so that none is missing when the stage comes)."""
         now = self.clock()
+        self.has_routines = bool(readings.routines)
         data = (id(readings), int(now), claude.title, claude.phone, claude.wake)
-        for name, rect, unit in self.layout_places(width, height):
+        places = self.layout_places(width, height)
+        stale = []
+        for order, (name, rect, unit) in enumerate(places):
             if name.startswith("shelf-"):
                 side = name.split("-", 1)[1]
                 hovered = self.hovered[1] if self.hovered is not None and self.hovered[0] == side else None
@@ -657,9 +780,18 @@ class InstrumentsView:
             key = (shown, round(rect.width(), 2), round(rect.height(), 2), ratio)
             cached = self._cache.get(name)
             if cached is None or cached[0] != key:
-                cached = self._cache[name] = (key, self._picture(name, rect, unit, readings, claude, now, width,
-                                                                  height, ratio))
-            painter.drawImage(rect, cached[1])
+                rank = 0 if cached is None else (1 if cached[0][1:] != key[1:] else 2)
+                stale.append((rank, cached[2] if cached is not None else 0.0, order, name, rect, unit, key))
+        stale.sort()
+        for rank, _, _, name, rect, unit, key in stale[:budget]:
+            self._cache[name] = (key, self._picture(name, rect, unit, readings, claude, now, width, height, ratio),
+                                 time.monotonic())
+        if painter is None:
+            return
+        for name, rect, unit in places:
+            cached = self._cache.get(name)
+            if cached is not None:
+                painter.drawImage(rect, cached[1])
 
     def _picture(self, name: str, rect: QRectF, unit: float, readings: Readings, claude: Claude, now: float,
                  width: float, height: float, ratio: float) -> QImage:
@@ -679,6 +811,8 @@ class InstrumentsView:
             draw_claude(pen, readings, claude, now)
         elif name == "market":
             draw_market_music(pen, readings, claude, now, self.wanted)
+        elif name == "routines":
+            draw_routines(pen, readings.routines or [], now)
         elif name == "strip":
             draw_strip(pen, rect.width() / unit, strip_items(readings, self.wanted, self.city, now))
         else:

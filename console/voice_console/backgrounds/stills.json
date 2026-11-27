@@ -1,0 +1,38 @@
+{
+ "quantum": {
+  "picture": "quantum.jpg",
+  "depth": "quantum-depth.png"
+ },
+ "deck": {
+  "picture": "deck.jpg",
+  "depth": "deck-depth.png"
+ },
+ "orbital": {
+  "picture": "orbital.jpg",
+  "depth": "orbital-depth.png"
+ },
+ "datacenter": {
+  "picture": "datacenter.jpg",
+  "depth": "datacenter-depth.png"
+ },
+ "ocean": {
+  "picture": "ocean.jpg",
+  "depth": "ocean-depth.png"
+ },
+ "lake": {
+  "picture": "lake.jpg",
+  "depth": "lake-depth.png"
+ },
+ "temple": {
+  "picture": "temple.jpg",
+  "depth": "temple-depth.png"
+ },
+ "asteroids": {
+  "picture": "asteroids.jpg",
+  "depth": "asteroids-depth.png"
+ },
+ "city": {
+  "picture": "city.jpg",
+  "depth": "city-depth.png"
+ }
+}

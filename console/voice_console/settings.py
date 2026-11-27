@@ -1,8 +1,10 @@
 """Settings, from the ☰ menu: the switches that are set once and left, so the main window keeps its room for what is
-happening now. The background, the full screen's monitor, video, bar and graphics card, Claude's voice, dictation
-with a key of the console's own and its microphone, the wake word and its own, what happens after a restart, and
-where the window opens. It stays open beside the window, which goes on updating; what each switch does is told in
-Help."""
+happening now. As the Help (and the Proxmox Controller's), its categories are a list on the left, and the one chosen
+shows alone on the right (asked for 2026-11-27, instead of one long page): the look, the full screen (its monitor,
+background, 3D, intro, bar and graphics card), its instruments, the apps and windows, Claude's voice, dictation with a
+key of the console's own and its microphone, the wake word and its own, what happens after a restart, and where the
+window opens. The signature stands under the list. It stays open beside the window, which goes on updating; what each
+switch does is told in Help."""
 
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QScrollArea, QVBoxLayout, QWidget)
+                               QListWidget, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from voice_console import (APP_NAME, __version__, autostart, gpus, instruments, monitors, place, scene, stage_actions,
                            theme, voice_choice, wake, windows_helper)
@@ -24,7 +26,8 @@ from voice_console.widgets import card, guard_wheel, heading, switch_row
 # The window opens this tall at most, as a share of its screen's height; its cards scroll inside it, and it can be made
 # as small as SMALLEST.
 TALLEST_SHARE = 0.8
-SMALLEST = (380, 260)
+SMALLEST = (560, 300)
+PAGE_WIDTH = 500  # the chosen category's room, beside the list
 WHERE_THE_CONSOLE_IS = "Where the console is"
 SENSITIVITIES = [("low", "Low: wakes less often by mistake"), ("normal", "Normal"),
                  ("high", "High: hears you from further away")]
@@ -39,21 +42,24 @@ class SettingsDialog(QDialog):
         self.main = window
         self.setWindowTitle(f"Settings — {APP_NAME}")
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 10)
-        outer.setSpacing(8)
-        # The cards scroll (the mouse wheel, the bar), so the window can be as short as the person likes.
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        content = QWidget()
-        self.scroll.setWidget(content)
-        outer.addWidget(self.scroll, 1)
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(18, 16, 18, 8)
-        layout.setSpacing(12)
+        outer.setContentsMargins(16, 16, 16, 10)
+        outer.setSpacing(12)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        side = QVBoxLayout()
+        side.setSpacing(10)
+        self.topics = QListWidget()  # the categories, as the Help's topics
+        self.topics.setObjectName("topics")
+        self.topics.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        side.addWidget(self.topics, 1)
+        self.pages = QStackedWidget()
+        self.page_scrolls: dict[str, QScrollArea] = {}  # each category's page, by its title
+        self._page_layouts: list[QVBoxLayout] = []
+        row.addLayout(side)
+        row.addWidget(self.pages, 1)
+        outer.addLayout(row, 1)
 
-        layout.addWidget(heading("Look"))
+        layout = self._page("Look")
         look, look_layout = card()
         background_row = QHBoxLayout()
         background_row.addWidget(QLabel("Background"))
@@ -68,18 +74,26 @@ class SettingsDialog(QDialog):
         look_layout.addLayout(background_row)
         layout.addWidget(look)
 
-        layout.addWidget(heading("Full screen"))
+        layout = self._page("Full screen")
         stage, stage_layout = card()
         chosen = scene.read_settings(window.scene_file)
         self.scene_screen = self._choice(stage_layout, "Monitor", [("", WHERE_THE_CONSOLE_IS)] + screens(),
                                          scene.chosen_screen(chosen), "screen",
                                          "The monitor the full screen opens on. While the chosen one is not "
                                          "connected, it opens on the console's own.")
-        there = scene.videos()
-        self.scene_video = self._choice(stage_layout, "Video", [(k, n) for k, n in scene.VIDEOS
-                                                              if k == scene.SAME or k in there],
+        there = scene.backgrounds()
+        self.scene_video = self._choice(stage_layout, "Background",
+                                        [(k, n + (scene.DEPTH_MARK if there.get(k) else "")) for k, n in scene.VIDEOS
+                                         if k == scene.SAME or k in there],
                                         scene.chosen_video(chosen), "video",
-                                        "The video of the full screen, in high definition.")
+                                        "What the full screen shows behind everything, in high definition: a video, "
+                                        "or a still picture. Those marked 3D move in depth with 3D on.")
+        row, self.depth_off, self.depth_on = switch_row(
+            self, "3D", scene.depth_on(chosen), lambda on: scene.write_settings(window.scene_file, depth=on),
+            "Depth on the full screen: the backgrounds marked 3D move as a slow camera drifts, near things more than "
+            "far ones, and lean in while someone talks. Off: as it always was. A graphics card too slow for it turns "
+            "it off by itself.")
+        stage_layout.addLayout(row)
         openings = scene.intros()
         self.scene_intro = self._choice(stage_layout, "Intro", [(k, n) for k, n in scene.INTROS
                                                               if k == scene.OFF or k in openings],
@@ -109,7 +123,7 @@ class SettingsDialog(QDialog):
                                           "How large the subtitles' letters are.")
         layout.addWidget(stage)
 
-        layout.addWidget(heading("Full screen instruments"))
+        layout = self._page("Instruments", "Full screen instruments")
         tools, tools_layout = card()
         self.instruments_layout = self._choice(tools_layout, "Layout", instruments.LAYOUTS,
                                                instruments.chosen_layout(chosen), "instruments",
@@ -157,7 +171,7 @@ class SettingsDialog(QDialog):
 
         self.helper_state = windows_helper.state()
         if self.helper_state != windows_helper.UNSUPPORTED:
-            layout.addWidget(heading("Apps and windows"))
+            layout = self._page("Apps and windows")
             helper, helper_layout = card()
             helper_row = QHBoxLayout()
             self.helper_words = QLabel()
@@ -171,7 +185,7 @@ class SettingsDialog(QDialog):
             layout.addWidget(helper)
             self._show_helper()
 
-        layout.addWidget(heading("Claude's voice"))
+        layout = self._page("Claude's voice")
         speaking, speaking_layout = card()
         control = window.dictation
         language, gender = voice_choice.read_voice(window.folder, control.settings["language"])
@@ -203,7 +217,7 @@ class SettingsDialog(QDialog):
         speaking_layout.addLayout(gender_row)
         layout.addWidget(speaking)
 
-        layout.addWidget(heading("Dictation"))
+        layout = self._page("Dictation")
         talk, talk_layout = card()
         row, self.dictate_off, self.dictate_on = switch_row(
             self, "Dictate with a key", control.settings["on"], control.set_on,
@@ -242,7 +256,7 @@ class SettingsDialog(QDialog):
         talk_layout.addLayout(microphone_row)
         layout.addWidget(talk)
 
-        layout.addWidget(heading("Wake word"))
+        layout = self._page("Wake word")
         waking, waking_layout = card()
         row, self.wake_off, self.wake_on = switch_row(
             self, f"Listen for “{wake.PHRASE}”", control.wake_settings["on"], control.set_wake_on,
@@ -274,7 +288,7 @@ class SettingsDialog(QDialog):
 
         self.reopen_off = self.reopen_on = self.reopen_note = self.login_off = self.login_on = None
         if window.reopener is not None or autostart.supported():
-            layout.addWidget(heading("After a restart"))
+            layout = self._page("After a restart")
             restart, restart_layout = card()
             if window.reopener is not None:
                 row, self.reopen_off, self.reopen_on = switch_row(
@@ -293,7 +307,7 @@ class SettingsDialog(QDialog):
                 restart_layout.addLayout(row)
             layout.addWidget(restart)
 
-        layout.addWidget(heading("Window"))
+        layout = self._page("Window")
         place_card, place_layout = card()
         row, self.place_off, self.place_on = switch_row(
             self, "Reopen the window where it was", place.remember_place(window.place_file), self.set_place,
@@ -305,37 +319,79 @@ class SettingsDialog(QDialog):
             place_layout.addWidget(note)
         layout.addWidget(place_card)
 
-        about = QLabel(f"{APP_NAME} {__version__} · reads {window.folder}")
+        about = QLabel(f"Reads {window.folder}")
         about.setObjectName("caption")
         about.setWordWrap(True)
         layout.addWidget(about)
-        rule = QFrame()  # the signature, last of all, as in the Proxmox Controller
+        for page_layout in self._page_layouts:
+            page_layout.addStretch(1)
+        # Under the list: the signature, as in the Proxmox Controller, and the version.
+        rule = QFrame()
         rule.setObjectName("signatureRule")
         rule.setFixedHeight(1)
-        layout.addWidget(rule)
-        for text, name in (("HOME LAB", "signatureMark"), ("by the mechanic", "signatureLine")):
+        side.addWidget(rule)
+        for text, name in (("HOME LAB", "signatureMark"), ("by the mechanic", "signatureLine"),
+                           (f"{APP_NAME} {__version__}", "caption")):
             mark = QLabel(text)
             mark.setObjectName(name)
-            layout.addWidget(mark, 0, Qt.AlignmentFlag.AlignHCenter)
-        layout.addStretch(1)
+            side.addWidget(mark, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.topics.setFixedWidth(  # as wide as the longest title with its padding, and room for the scroll bar
+            max(self.topics.sizeHintForColumn(0) + 2 * self.topics.frameWidth()
+                + self.topics.verticalScrollBar().sizeHint().width() + 24, 170))
+        self.topics.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.topics.setCurrentRow(0)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.close)
-        buttons.setContentsMargins(18, 0, 18, 0)
         outer.addWidget(buttons)
         # A choice's long name (a microphone's, a monitor's) is cut, so it cannot push the cards and their switches out
         # of the window: a clean Ubuntu's own microphone made the cards 714 wide in this 480 (measured 2026-11-06).
-        for combo in content.findChildren(QComboBox):
+        for combo in self.pages.findChildren(QComboBox):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(12)
         self.setMinimumSize(*SMALLEST)
         screen = window.screen() or QGuiApplication.primaryScreen()
         tallest = int(screen.availableGeometry().height() * TALLEST_SHARE) if screen is not None else 800
-        self.resize(480, min(tallest, content.sizeHint().height() + buttons.sizeHint().height() + 24))
-        self.wheel_guard = guard_wheel(self, self.scroll)  # the wheel scrolls the cards, never a choice it passes
+        need = max(scroll.widget().sizeHint().height() for scroll in self.page_scrolls.values())
+        self.resize(self.topics.width() + PAGE_WIDTH + 44,
+                    min(tallest, max(need, self.topics.sizeHintForRow(0) * self.topics.count() + 160)
+                        + buttons.sizeHint().height() + 44))
+        # The wheel scrolls a page's cards, never a choice it passes over.
+        self.wheel_guards = [guard_wheel(scroll.widget(), scroll) for scroll in self.page_scrolls.values()]
         app = QGuiApplication.instance()
         for signal in (app.screenAdded, app.screenRemoved, app.primaryScreenChanged):
             signal.connect(self.fill_monitors)
         self.update_view()
+
+    def _page(self, title: str, heading_words: str | None = None) -> QVBoxLayout:
+        """A category: its title in the list, and its page, which scrolls on its own (the mouse wheel, the bar), so the
+        window can be as short as the person likes. Gives the page's layout, its heading already in it."""
+        self.topics.addItem(title)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 8, 0)
+        layout.setSpacing(12)
+        layout.addWidget(heading(heading_words or title))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(content)
+        self.pages.addWidget(scroll)
+        self.page_scrolls[title] = scroll
+        self._page_layouts.append(layout)
+        return layout
+
+    @property
+    def scroll(self) -> QScrollArea:
+        """The page shown now."""
+        return self.pages.currentWidget()
+
+    def show_page(self, title: str) -> None:
+        """Shows a category, as a click on it in the list does."""
+        for row in range(self.topics.count()):
+            if self.topics.item(row).text() == title:
+                self.topics.setCurrentRow(row)
+                return
 
     def update_view(self) -> None:
         """What changes while the dialog is open: the background (it can be chosen nowhere else, but a test may set

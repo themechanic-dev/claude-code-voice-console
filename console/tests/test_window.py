@@ -1,6 +1,7 @@
 """The window, driven without a screen (Qt's offscreen platform) against session files in a temporary folder.
 Needs PySide6 (.venv)."""
 
+import gc
 import json
 import os
 import tempfile
@@ -23,7 +24,7 @@ os.environ["CLAUDE_CONFIG_DIR"] = _CLAUDE.name
 _RECEIVED = tempfile.TemporaryDirectory()
 os.environ["VOICE_CONSOLE_RECEIVED"] = _RECEIVED.name
 
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
@@ -43,9 +44,22 @@ LINKS_OPENED: list[str] = []
 window_module.open_link = lambda url: LINKS_OPENED.append(url) or True
 
 
+def let_windows_go():
+    """Every window a test made goes, deleted with all it holds. A closed one stays (its own connections keep it), and
+    each one kept slows the app's stylesheet for every test after it: twelve windows, four seconds a theme change
+    (measured 2026-11-27)."""
+    for widget in QApplication.topLevelWidgets():
+        if widget.parent() is None:  # its own windows and popups go with it
+            widget.close()
+            widget.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+
+
 class Window(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)  # the last of all, after the windows
         self.folder = Path(self.tmp.name)
         (self.folder / "sessions").mkdir()
         from unittest import mock
@@ -56,9 +70,7 @@ class Window(unittest.TestCase):
         helper_off = mock.patch.object(windows_helper, "state", lambda: windows_helper.UNSUPPORTED)  # never this desktop
         helper_off.start()
         self.addCleanup(helper_off.stop)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        self.addCleanup(let_windows_go)  # after the test's own cleanups, while the stand-ins still stand
 
     def write(self, session_id, data):
         (self.folder / "sessions" / f"{session_id}.json").write_text(json.dumps(data), encoding="utf-8")
@@ -75,6 +87,81 @@ class Window(unittest.TestCase):
             self.assertTrue(window.chat_list.isHidden())
             self.assertFalse(window.empty.isHidden())
             window.close()
+
+    def test_the_routines_card_shows_only_with_routines_and_a_click_opens_the_last_run(self):
+        from voice_console.routines import FAULT, OFF, RUNNING, WAITING, Routine, RoutineWatch
+
+        class Reader:
+            found: list = []
+
+            def read(self, now, app_running):
+                return list(self.found)
+
+        reader = Reader()
+        opened = []
+        for dark in (False, True):
+            theme.apply(app, dark=dark)
+            now = time.time()  # each round its own: the words below hold for half a minute
+            reader.found = []
+            watch = RoutineWatch(reader, app_running=lambda: True)
+            chats_file = self.folder / f"chats-{dark}.json"
+            window = MainWindow(self.folder, open_chat=opened.append, routines=watch, chats_file=chats_file)
+            window.show()
+            self.assertFalse(window.routines_block.isVisible())  # none read yet
+            watch.look()
+            window.refresh()
+            self.assertFalse(window.routines_block.isVisible())  # none at all
+            reader.found = [
+                Routine("morning", "Morning report", RUNNING, "daily 05:00", now + 86000, now - 130, "", "", "local_a",
+                        None, None),
+                Routine("worker", "Keep the worker alive", FAULT, "hourly at :17", now + 1200, None,
+                        "You've hit your 5-hour limit", "", "local_b", now - 3000, False),
+                Routine("weekly", "Weekly look", WAITING, "Mondays 11:00", now + 7530, None, "", "answer it", None,
+                        None, None),
+                Routine("posts", "Posts", OFF, "every 15 minutes", None, None, "Turned off in the Claude app", "",
+                        None, None, None)]
+            watch.look()
+            window.refresh()
+            self.assertTrue(window.routines_block.isVisible())
+            rows = window.routine_rows
+            self.assertEqual([(r.name_label.text(), r.state_label.text(), r.detail_label.text()) for r in rows],
+                             [("Morning report", "running 2 min", "daily 05:00"),
+                              ("Keep the worker alive", "needs a look", "You've hit your 5-hour limit"),
+                              ("Weekly look", "in 2 h 05 min", "Waits for you: answer it"),
+                              ("Posts", "off", "every 15 minutes")])
+            self.assertIs(window.scene_state.routines, watch.latest())  # and the full screen's panel
+            QTest.mouseClick(rows[0], Qt.MouseButton.LeftButton)
+            QTest.mouseClick(rows[2], Qt.MouseButton.LeftButton)  # nothing to open: nothing happens
+            self.assertEqual(opened, ["local_a"])
+            opened.clear()
+            # the countdowns go on between two readings, in the same rows
+            window._show_routines(now + 60)
+            self.assertIs(window.routine_rows[0], rows[0])
+            self.assertEqual(rows[0].state_label.text(), "running 3 min")
+            # folded to one line: with the room until the person chooses, then as they left it
+            window.set_compact(False)
+            self.assertTrue(window.routines_card.isVisible())
+            self.assertEqual(window.routines_note.full, "")
+            window.set_compact(True)
+            self.assertFalse(window.routines_card.isVisible())
+            self.assertEqual(window.routines_arrow.text(), "▸")
+            self.assertTrue(window.routines_note.full.startswith("Morning report · running "))
+            QTest.mouseClick(window.routines_header, Qt.MouseButton.LeftButton)  # open, though the room is short
+            self.assertTrue(window.routines_card.isVisible())
+            QTest.mouseClick(window.routines_header, Qt.MouseButton.LeftButton)
+            self.assertFalse(window.routines_card.isVisible())
+            window.set_compact(False)
+            self.assertFalse(window.routines_card.isVisible())  # the person's choice, whatever the room
+            window.fold("/home/u/Claude/Voice", True)  # a project folded keeps it
+            self.assertEqual(json.loads(chats_file.read_text(encoding="utf-8")),
+                             {"folded": ["/home/u/Claude/Voice"], "routinesFolded": True})
+            window.close()
+            again = MainWindow(self.folder, open_chat=opened.append, routines=watch, chats_file=chats_file)
+            again.show()
+            again.refresh(force=True)
+            self.assertFalse(again.routines_card.isVisible())
+            self.assertEqual(again.folded, frozenset({"/home/u/Claude/Voice"}))
+            again.close()
 
     def test_on_air_and_list_follow_the_files(self):
         now = time.time()
@@ -1084,7 +1171,8 @@ class Window(unittest.TestCase):
         self.addCleanup(window.close)
         settings = window.show_settings()
         settings.microphone.addItem("82801I (ICH9 Family) HD Audio Controller (QEMU Virtual Machine) Analog Stereo", "a")
-        self.assertLessEqual(settings.scroll.widget().minimumSizeHint().width(), settings.width())
+        page = settings.page_scrolls["Dictation"]
+        self.assertLessEqual(page.widget().minimumSizeHint().width() + settings.topics.width(), settings.width())
 
     def test_settings_end_with_the_signature(self):
         window = MainWindow(self.folder, look=self.folder / "look.json")
@@ -1411,7 +1499,7 @@ class Window(unittest.TestCase):
             app.processEvents()
             app.processEvents()
             blocks = {window.phone_block: "phone", window.air_block: "air", window.voices_block: "voices",
-                      window.mixer_block: "mixer", window.chats_block: "chats"}
+                      window.mixer_block: "mixer", window.chats_block: "chats", window.routines_block: "routines"}
             found = []
             for i in range(window.columns.count()):
                 column = window.columns.itemAt(i).layout()
@@ -1420,15 +1508,15 @@ class Window(unittest.TestCase):
             return found
 
         window.resize(460, 900)
-        self.assertEqual(columns(), [["phone", "air", "voices", "mixer", "chats"]])
+        self.assertEqual(columns(), [["phone", "air", "voices", "mixer", "chats", "routines"]])
         window.resize(1000, 900)
-        self.assertEqual(columns(), [["phone", "air", "chats"], ["voices", "mixer"]])
+        self.assertEqual(columns(), [["phone", "air", "chats"], ["voices", "mixer", "routines"]])
         self.assertGreater(window.voices_block.x(), window.air_block.x() + 300)  # side by side, not under
         window.resize(1400, 900)
-        self.assertEqual(columns(), [["phone"], ["air", "chats"], ["voices", "mixer"]])
+        self.assertEqual(columns(), [["phone", "routines"], ["air", "chats"], ["voices", "mixer"]])
         self.assertEqual(len(window.rows()), 1)  # the chat list is drawn again in its new column
         window.resize(460, 900)
-        self.assertEqual(columns(), [["phone", "air", "voices", "mixer", "chats"]])
+        self.assertEqual(columns(), [["phone", "air", "voices", "mixer", "chats", "routines"]])
         window.close()
         without_phone = MainWindow(self.folder)
         without_phone.arrange(3)
@@ -1545,17 +1633,24 @@ class Window(unittest.TestCase):
         texts = [action.text() for action in window.menu.actions() if not action.isSeparator()]
         self.assertEqual(texts, ["Full screen", "Settings…", "Help", "Set up…", "Welcome tour", "Quit"])
         settings = window.show_settings()
-        settings.resize(380, 260)  # as small as the person likes: the cards scroll inside it
-        self.assertEqual((settings.width(), settings.height()), (380, 260))
+        # Its categories on the left, one shown at a time on the right, as the Help's topics.
+        titles = [settings.topics.item(i).text() for i in range(settings.topics.count())]
+        self.assertEqual(titles[:3], ["Look", "Full screen", "Instruments"])
+        self.assertIn("Claude's voice", titles)
+        self.assertEqual(titles[-1], "Window")
+        settings.resize(560, 300)  # as small as the person likes: a category's cards scroll inside it
+        self.assertEqual((settings.width(), settings.height()), (560, 300))
+        settings.show_page("Instruments")
+        self.assertIs(settings.scroll, settings.page_scrolls["Instruments"])
         self.assertGreater(settings.scroll.verticalScrollBar().maximum(), 0)
         from PySide6.QtCore import QPoint, QPointF
         from PySide6.QtGui import QWheelEvent
         settings.show()
-        before = settings.voice_gender.currentIndex()
+        before = settings.deck_keys.currentIndex()
         wheel = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, -120), Qt.MouseButton.NoButton,
                             Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
-        QApplication.sendEvent(settings.voice_gender, wheel)  # scrolling down over a list: the page moves, not it
-        self.assertEqual(settings.voice_gender.currentIndex(), before)
+        QApplication.sendEvent(settings.deck_keys, wheel)  # scrolling down over a list: the page moves, not it
+        self.assertEqual(settings.deck_keys.currentIndex(), before)
         self.assertGreater(settings.scroll.verticalScrollBar().value(), 0)
         self.assertEqual(settings.voice_language.currentData(), window.dictation.settings["language"])
         settings.voice_gender.setCurrentIndex(settings.voice_gender.findData("female"))
@@ -1616,10 +1711,9 @@ class PhoneCardInWindow(unittest.TestCase):
         self.config.mkdir()
         (self.config / "phone.json").write_text('{"port": 0}')
         self.link = PhoneLink(self.config, host="127.0.0.1")
-
-    def tearDown(self):
-        self.link.shutdown()
-        self.tmp.cleanup()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self.link.shutdown)
+        self.addCleanup(let_windows_go)  # first of these: the windows, then the link, then the folder
 
     def window(self):
         window = MainWindow(self.folder, link=self.link)
@@ -1760,7 +1854,7 @@ class WhatClaudeDoes(unittest.TestCase):
     it; the console's dictation and Spokenly's Claude mode reach Claude wherever the chat is, even with none on air; and
     words Spokenly typed where nothing took them are offered to Claude (the person's report and rule, 2026-11-04)."""
 
-    setUp, tearDown, write, record = Window.setUp, Window.tearDown, Window.write, Window.record  # not its tests
+    setUp, write, record = Window.setUp, Window.write, Window.record  # not its tests
 
     def inbox(self, kind=None):
         found = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((self.folder / "inbox").glob("*.json"))]

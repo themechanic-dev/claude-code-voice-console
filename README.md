@@ -43,6 +43,8 @@ in light and dark.
   it, and the air moves there.
 - All your chats, by project, running or not, in the Claude app or in a terminal.
 - What Claude is doing, live: **Thinking…**, **Working** and the tool it uses, **Waiting for you**.
+- The Claude app's routines: when each one runs next, and whether it runs now, waits, is off or is in trouble. A click
+  opens its last run.
 - After a restart, the console can start by itself and open the last chat again.
 
 ### Conversation window
@@ -62,8 +64,10 @@ in light and dark.
 
 - A stage for talking, with nothing to press: a high-definition video, a voice bar (four to choose from) and subtitles
   that move across the top as Claude speaks.
+- Or a picture in 3D: nine 2K backgrounds with depth, and a camera that drifts through them so slowly you hardly notice.
+  On a graphics card too slow for it, 3D turns itself off and says so.
 - Panels you can switch on, drag anywhere and resize: the computer (processor, NVIDIA cards, memory, disk, network),
-  time and weather, what Claude is doing, the music playing, and a market price.
+  time and weather, what Claude is doing, the music playing, the Claude app's routines, and a market price.
 - Pictures from the chat show in the middle for a few seconds.
 - It opens on the monitor you choose.
 
@@ -118,11 +122,11 @@ it and talk to Claude. Nothing is installed there, and that computer needs no in
 
 Download from [Releases](https://github.com/themechanic-dev/claude-code-voice-console/releases):
 
-- **Windows 11** — run `VoiceConsole-Setup-0.45.5.exe` (317 MB).
-- **Ubuntu 26.04** — open `voice-console_0.45.5_amd64.deb` (273 MB), or from a terminal:
+- **Windows 11** — run `VoiceConsole-Setup-0.46.0.exe` (325 MB).
+- **Ubuntu 26.04** — open `voice-console_0.46.0_amd64.deb` (281 MB), or from a terminal:
 
   ```bash
-  sudo apt install ./voice-console_0.45.5_amd64.deb
+  sudo apt install ./voice-console_0.46.0_amd64.deb
   ```
 
 - **Android 11 or later** — install `voice-console-0.25.3.apk` (19 MB) on your phone.

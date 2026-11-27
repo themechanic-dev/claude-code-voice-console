@@ -82,7 +82,7 @@ def over_video(backdrop: QWidget, on: bool) -> None:
             widget.style().unpolish(widget)
             widget.style().polish(widget)
     for label in backdrop.findChildren(QLabel):
-        if label.objectName() not in ("title", "heading"):
+        if label.objectName() not in ("title", "heading", "headingNote"):
             continue
         if on and label.graphicsEffect() is None:
             shadow = QGraphicsDropShadowEffect(label)

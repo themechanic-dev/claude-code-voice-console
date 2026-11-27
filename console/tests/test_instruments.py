@@ -5,6 +5,7 @@ what Claude does from a chat's record, and the panels drawn at any size from wha
 import io
 import json
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -18,9 +19,20 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from voice_console import instruments as i  # noqa: E402
 from voice_console import scene  # noqa: E402
-from voice_console.instruments_view import Claude, InstrumentsView, price, rate, strip_items  # noqa: E402
+from voice_console.instruments_view import (Claude, InstrumentsView, ShelfApp, chosen_places, price, rate,  # noqa: E402
+                                             strip_items)
+from voice_console.routines import FAULT, OFF, RUNNING, WAITING, Routine  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
+
+ROUTINES = [Routine("morning", "Morning report", RUNNING, "daily 05:00", time.time() + 86000, time.time() - 130, "",
+                    "", "local_a", None, None),
+            Routine("worker", "Keep the worker alive", FAULT, "hourly at :17", time.time() + 1200, None,
+                    "You've hit your 5-hour limit", "", "local_b", time.time() - 3000, False),
+            Routine("weekly", "Weekly look at the disks, with a long name that has to be cut", WAITING,
+                    "Mondays 11:00", time.time() + 3 * 86400, None, "", "", None, None, None),
+            Routine("posts", "Posts", OFF, "every 15 minutes", None, None, "Turned off in the Claude app", "", None,
+                    None, None)]
 
 STAT = "cpu  {user} 0 {system} {idle} 0 0 0 0 0 0\ncpu0 1 1 1 1\n"
 MEMINFO = "MemTotal:       32000000 kB\nMemFree:  1000 kB\nMemAvailable:   20000000 kB\n"
@@ -45,6 +57,7 @@ class Computer(unittest.TestCase):
         (proc / "uptime").write_text("3600.5 100.0\n")
         return proc
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "reads /proc; Windows asks the system (psutil)")
     def test_the_load_and_the_network_are_told_from_the_look_before(self):
         sensor = self.root / "hwmon" / "hwmon0"
         sensor.mkdir(parents=True)
@@ -296,9 +309,9 @@ class Settings(unittest.TestCase):
     def test_corners_until_chosen_the_market_off_and_a_symbol_checked(self):
         self.assertEqual(i.chosen_layout({}), "corners")
         self.assertEqual(i.chosen_layout({"instruments": "strip"}), "strip")
-        self.assertEqual(i.shown({}), {"computer", "clock", "claude", "music"})
-        self.assertEqual(i.shown({"show": {"market": True, "music": False}}), {"computer", "clock", "claude",
-                                                                               "market"})
+        self.assertEqual(i.shown({}), {"computer", "clock", "claude", "music", "routines"})
+        self.assertEqual(i.shown({"show": {"market": True, "music": False, "routines": False}}),
+                         {"computer", "clock", "claude", "market"})
         self.assertEqual(i.chosen_symbol({"symbol": " ethusdt "}), "ETHUSDT")
         self.assertEqual(i.chosen_symbol({"symbol": "BTC/USDT; rm"}), "BTCUSDT")
         self.assertEqual(i.chosen_city({"city": "  Porto "}), "Porto")
@@ -308,7 +321,7 @@ class Settings(unittest.TestCase):
         stage = scene.make_scene(lambda: None, state, {"instruments": "strip", "shelves_on": False}, "plain")
         self.addCleanup(stage.shut)
         self.assertEqual(stage.instruments.layout, "strip")
-        self.assertEqual(stage.gatherer.wanted, {"computer", "clock", "claude", "music"})
+        self.assertEqual(stage.gatherer.wanted, {"computer", "clock", "claude", "music", "routines"})
         bare = scene.make_scene(lambda: None, state, {"instruments": "off", "shelves_on": False}, "plain")
         self.addCleanup(bare.shut)
         self.assertIsNone(bare.gatherer)  # nothing gathered
@@ -329,7 +342,7 @@ class Gathering(unittest.TestCase):
             return [[0, 0, 0, 0, "100"]] * 24
 
         gatherer = i.Gatherer({"show": {"market": True, "clock": False, "music": False}}, fetch=fetch,
-                              computer=Watch())
+                              computer=Watch(), routines=lambda: ROUTINES)
         gatherer.start()
         deadline = time.monotonic() + 3
         while (gatherer.readings().market is None or gatherer.readings().computer.cpu is None) \
@@ -341,6 +354,7 @@ class Gathering(unittest.TestCase):
         self.assertEqual(readings.market.change, 1.5)
         self.assertIsNone(readings.weather)  # the clock is off: no weather asked
         self.assertIsNone(readings.activity)  # no chat on air
+        self.assertEqual(readings.routines, ROUTINES)
 
 
 class Drawing(unittest.TestCase):
@@ -352,13 +366,14 @@ class Drawing(unittest.TestCase):
             weather=i.Weather("Porto", 17.8, 95, 8.1, [("Tue", 20.6, 61), ("Wed", 19.1, 73), ("Thu", 17.5, 0)]),
             market=i.Market("BTCUSDT", 76902.0, -1.1, [77000.0, 76500.0, 76902.0]),
             music=i.Music("Mix 07", "Trance AutoDJ", 161.0, 425.0, True),
-            activity=i.Activity("working", "Run the tests", [("edit", "Edited welcome.py", time.time() - 90)]))
+            activity=i.Activity("working", "Run the tests", [("edit", "Edited welcome.py", time.time() - 90)]),
+            routines=ROUTINES)
 
     def test_every_layout_draws_at_any_size_with_or_without_readings(self):
         claude = Claude("Συνέχεια MD2", "/home/u/Claude/Voice", time.time() - 2520, "S22 Ultra", True)
-        everything = {"computer", "clock", "claude", "music", "market"}
+        everything = {"computer", "clock", "claude", "music", "market", "routines"}
         for layout in ("corners", "strip"):
-            for wanted in (everything, {"claude"}, {"music"}, {"market", "clock"}):
+            for wanted in (everything, {"claude"}, {"music"}, {"market", "clock"}, {"routines"}):
                 for readings in (i.Readings(), self.full()):
                     for width, height in ((3840, 2160), (1920, 1080), (1280, 720)):
                         view = InstrumentsView(layout, wanted, city=True)
@@ -393,22 +408,69 @@ class Drawing(unittest.TestCase):
         image = QImage(1920, 1080, QImage.Format.Format_ARGB32_Premultiplied)
         painter = QPainter(image)
         view.draw(painter, 1920, 1080, readings, claude)
-        first = {name: picture.cacheKey() for name, (_, picture) in view._cache.items()}
+        first = {name: picture.cacheKey() for name, (_, picture, _) in view._cache.items()}
         view.draw(painter, 1920, 1080, readings, claude)
-        self.assertEqual({name: picture.cacheKey() for name, (_, picture) in view._cache.items()}, first)
+        self.assertEqual({name: picture.cacheKey() for name, (_, picture, _) in view._cache.items()}, first)
         now[0] += 1
         view.draw(painter, 1920, 1080, readings, claude)
-        self.assertNotEqual({name: picture.cacheKey() for name, (_, picture) in view._cache.items()}, first)
+        self.assertNotEqual({name: picture.cacheKey() for name, (_, picture, _) in view._cache.items()}, first)
         painter.end()
         self.assertEqual([name for name, _, _ in view.layout_places(1920, 1080)], ["computer", "claude"])
+
+    def test_a_budget_draws_one_panel_a_frame_the_missing_first(self):
+        now = [1000.0]
+        view = InstrumentsView("corners", {"computer", "clock", "claude"}, city=False, clock=lambda: now[0])
+        claude = Claude()
+        image = QImage(1920, 1080, QImage.Format.Format_ARGB32_Premultiplied)
+        painter = QPainter(image)
+        view.draw(None, 1920, 1080, self.full(), claude, budget=1)  # made ready, nothing laid down
+        self.assertEqual(len(view._cache), 1)
+        view.draw(painter, 1920, 1080, self.full(), claude, budget=1)
+        view.draw(painter, 1920, 1080, self.full(), claude, budget=1)
+        self.assertEqual(set(view._cache), {"computer", "clock", "claude"})
+        first = {name: picture.cacheKey() for name, (_, picture, _) in view._cache.items()}
+        now[0] += 1  # a second on: all three show something new, one is drawn again each time
+        view.draw(painter, 1920, 1080, self.full(), claude, budget=1)
+        again = {name: picture.cacheKey() for name, (_, picture, _) in view._cache.items()}
+        self.assertEqual(sum(again[n] != first[n] for n in first), 1)
+        view.draw(painter, 1920, 1080, self.full(), claude, budget=2)
+        view.draw(painter, 1920, 1080, self.full(), claude, budget=1)
+        painter.end()
 
     def test_numbers_in_words(self):
         self.assertEqual((rate(None), rate(512), rate(41100), rate(2_400_000)), ("—", "512 B/s", "41.1 KB/s",
                                                                                    "2.4 MB/s"))
         self.assertEqual((price(76902.4), price(3.14159), price(0.000123)), ("$76,902", "$3.14", "$0.00012"))
-        items = strip_items(self.full(), {"computer", "market", "clock", "music"}, True, time.time())
+        items = strip_items(self.full(), {"computer", "market", "clock", "music", "routines"}, True, time.time())
         self.assertEqual([name for name, _ in items], ["CPU", "GTX 1660 SUPER", "RTX 3060", "MEMORY", "NETWORK",
-                                                       "BTC", "PORTO", "TIME", "NOW PLAYING"])
+                                                       "BTC", "PORTO", "TIME", "NOW PLAYING", "ROUTINE"])
+        self.assertTrue(items[-1][1].startswith("Morning report  running"))
+
+    def test_the_routines_panel_stands_only_with_routines_and_where_nothing_else_does(self):
+        everything = {"computer", "clock", "claude", "music", "market", "routines"}
+        view = InstrumentsView("corners", everything, city=True,
+                               shelves={"right": [ShelfApp(str(n), "App", QImage()) for n in range(5)]})
+        self.assertNotIn("routines", view.names())  # none read yet
+        image = QImage(2560, 1440, QImage.Format.Format_ARGB32_Premultiplied)
+        painter = QPainter(image)
+        view.draw(painter, 2560, 1440, self.full(), Claude())
+        places = {name: rect for name, rect, _ in view.layout_places(2560, 1440)}
+        self.assertIn("routines", places)
+        others = [rect for name, rect in places.items() if name != "routines"]
+        self.assertFalse(any(places["routines"].intersects(rect) for rect in others))
+        # nothing in the way: under the clock, at its right edge
+        view = InstrumentsView("corners", everything, city=True)
+        view.draw(painter, 2560, 1440, self.full(), Claude())
+        places = {name: rect for name, rect, _ in view.layout_places(2560, 1440)}
+        self.assertAlmostEqual(places["routines"].right(), places["clock"].right())
+        self.assertGreater(places["routines"].top(), places["clock"].bottom())
+        # where the person left it, it stays; no routines any more, no panel
+        view.kept["routines"] = (0.4, 0.5, 1.0)
+        self.assertAlmostEqual(dict((n, r) for n, r, _ in view.layout_places(2560, 1440))["routines"].x(), 1024)
+        view.draw(painter, 2560, 1440, i.Readings(routines=[]), Claude())
+        painter.end()
+        self.assertNotIn("routines", view.names())
+        self.assertIn("routines", chosen_places({"places": {"routines": [0.4, 0.5, 1.0]}}))
 
 
 if __name__ == "__main__":
