@@ -58,7 +58,8 @@ const SAYING = path.join(STATE, 'saying.json');
 // Windows has no PipeWire: there the sentences play through player.ps1 (Windows' own media player), one PowerShell
 // for the mouth, which follows the mixer's volume by itself (see "On Windows" below).
 const IS_WINDOWS = process.platform === 'win32';
-const PLAYER_PS1 = path.join(__dirname, 'player.ps1');
+// MOUTH_WIN_PLAYER: a silent stand-in for player.ps1, for tests.
+const PLAYER_PS1 = process.env.MOUTH_WIN_PLAYER || path.join(__dirname, 'player.ps1');
 // MOUTH_PLAYER: a silent stand-in for pw-play, for tests.
 const PW_PLAY = process.env.MOUTH_PLAYER || '/usr/bin/pw-play';
 const PW_DUMP = '/usr/bin/pw-dump';
@@ -110,6 +111,16 @@ function log(line) {
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// A wait that a stop ends at once: a sentence's next try waits up to 8 s, and what is said after a stop must not.
+const stopWakes = new Set();
+function waitUnlessStopped(ms) {
+  return new Promise(resolve => {
+    const wake = () => { clearTimeout(timer); stopWakes.delete(wake); resolve(); };
+    const timer = setTimeout(wake, ms);
+    stopWakes.add(wake);
+  });
+}
+
 function isAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
@@ -152,7 +163,7 @@ async function synth(item) {
         return null;
       }
       if (item.gen !== generation) return null;
-      await sleep(RETRY_WAITS_MS[attempt - 1]);
+      await waitUnlessStopped(RETRY_WAITS_MS[attempt - 1]);
       if (item.gen !== generation) return null;
     }
   }
@@ -420,6 +431,7 @@ function stop(reason) {
   if (!isPlaying && pending.length === 0 && !phoneMayPlay && finishing === null) return;
   generation++;
   pending.length = 0;
+  for (const wake of [...stopWakes]) wake();  // a sentence waiting to be tried again: given up now, not after its wait
   if (player) {
     player.kill('SIGTERM');
     if (IS_WINDOWS) {  // the player went with the sentence: another, ready for what comes next
