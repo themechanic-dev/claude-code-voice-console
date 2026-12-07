@@ -407,6 +407,7 @@ class MainWindow(QMainWindow):
             pass
         self.meters = meters
         self._shown: tuple | None = None
+        self._rows_width = -1  # the chat list's width its rows were made for
         self.setWindowTitle(APP_NAME)
         self.resize(460, 940)
 
@@ -1030,7 +1031,10 @@ class MainWindow(QMainWindow):
         self.air_name.setStyleSheet("font-size: 15pt;" if on else "")
 
     def eventFilter(self, watched, event) -> bool:
-        """The chat list's clicks: a press and a let-go on the same row, without moving between them."""
+        """The chat list's clicks: a press and a let-go on the same row, without moving between them. And its rows
+        made as wide as the list whenever its width changes."""
+        if watched is self.chat_list.viewport() and event.type() == QEvent.Type.Resize:
+            QTimer.singleShot(0, self, self._fit_rows)
         if watched is self.chat_list.viewport() and event.type() in (QEvent.Type.MouseButtonPress,
                                                                       QEvent.Type.MouseButtonRelease):
             if event.button() == Qt.MouseButton.LeftButton:
@@ -1359,7 +1363,7 @@ class MainWindow(QMainWindow):
     def _show_list(self, projects: list[Project], now: float) -> None:
         scrolled = self.chat_list.verticalScrollBar().value()  # a redraw keeps the list where the person left it
         self.chat_list.clear()
-        width = self.chat_list.viewport().width()
+        width = self._rows_width = self.chat_list.viewport().width()
         for project in projects:
             folded = project.key in self.folded
             self._add_row(ProjectRow(project, folded), width)
@@ -1412,6 +1416,21 @@ class MainWindow(QMainWindow):
         if routine.chat:
             log.info("routines: opening the last run of %s", routine.key)
             self.open_chat(routine.chat)
+
+    def _fit_rows(self) -> None:
+        """The rows as wide as the list is now. Rows made before the window had its size (at every start but the first,
+        its size comes back after the window is made) kept the width of then: wider than the list, they had what
+        they show at their right end cut off, the App tag and a project's count (seen 2026-12-07, and in 0.46.1)."""
+        width = self.chat_list.viewport().width()
+        if width == self._rows_width:
+            return
+        self._rows_width = width
+        for i in range(self.chat_list.count()):
+            item = self.chat_list.item(i)
+            row = self.chat_list.itemWidget(item)
+            if row is not None:
+                item.setSizeHint(QSize(width, row.heightForWidth(width) if row.hasHeightForWidth() else
+                                       row.sizeHint().height()))
 
     def _add_row(self, row: QWidget, width: int) -> None:
         item = QListWidgetItem()

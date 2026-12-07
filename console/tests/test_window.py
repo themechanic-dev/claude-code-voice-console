@@ -319,6 +319,33 @@ class Window(unittest.TestCase):
             finally:
                 window.close()
 
+    def test_rows_made_before_the_window_had_its_size_are_as_wide_as_the_list_once_shown(self):
+        """At every start but the first the window's size comes back after it is made: its rows kept the width of
+        then, and their right end, the App tag and a project's count, was cut off (2026-12-07, and in 0.46.1)."""
+        from voice_console.window import ChatRow, ProjectRow
+        app = self.folder / "app"
+        for i in range(3):
+            self.record(app, f"local_c{i}", f"Chat {i}", "/home/u/Claude/Voice Console", i)
+        window = MainWindow(self.folder, catalog=AppCatalog(app))
+        try:
+            window.resize(460, 900)  # as place.restore does, before it shows
+            window.show()
+            for _ in range(20):
+                QApplication.processEvents()
+                time.sleep(0.01)
+            viewport = window.chat_list.viewport()
+            ends = []
+            for i in range(window.chat_list.count()):
+                row = window.chat_list.itemWidget(window.chat_list.item(i))
+                end = row.place_label if isinstance(row, ChatRow) else row.count_label
+                self.assertIsInstance(row, (ChatRow, ProjectRow))
+                ends.append(end.mapTo(viewport, QPoint(end.width(), 0)).x())
+            self.assertEqual(len(ends), 4)
+            for right in ends:
+                self.assertLessEqual(right, viewport.width())
+        finally:
+            window.close()
+
     def test_the_reopener_finds_the_chat_on_air_in_the_windows_records(self):
         """It never reads the app's records itself on the window's thread (5.6 s for 937, 2026-12-07)."""
         from voice_console.reopen import AppChat, Reopener
