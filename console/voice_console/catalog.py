@@ -8,7 +8,10 @@ more. A chat running outside the app (a terminal) has no record: it is shown, fr
 
 Each file is read again only when it changed (its size or time). The records are big (half a megabyte, most of it the
 app's list of connectors) and many, and the app at times rewrites every one of them: reading them all again takes
-seconds (692 records, 3.4 s, measured 2026-11-27), so the window reads them on a thread of its own (CatalogWatch)."""
+seconds (692 records, 3.4 s, measured 2026-11-27; 937 records, 5.4 s, 2026-12-07), so the window reads them on a thread
+of its own (CatalogWatch). What was read is kept in the console's settings folder (chat-records.json), so that a new
+start reads only the records that changed since; and the window's first look, before it shows, reads for a moment
+only, the newest first: the thread reads the rest a moment later."""
 
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import logging
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +31,9 @@ log = logging.getLogger(__name__)
 
 APP_ID = re.compile(r"^local_[A-Za-z0-9-]{1,64}$")  # the app's own ids, as its links take them
 LOOK_SECONDS = 1.0  # the records are read again this often: a new chat shows within a second or two
+RECORDS_FILE = "chat-records.json"  # in the console's settings folder: what was read, for the next start
+SAVE_SECONDS = 60.0  # what was read is kept at most this often (and when the watch stops)
+CACHE_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -70,23 +77,41 @@ class Project:
 
 
 class AppCatalog:
-    """Reads the app's chat records. `folder`: the app's settings folder (the real one by default)."""
+    """Reads the app's chat records. `folder`: the app's settings folder (the real one by default). `kept`: the file
+    that keeps what was read for the next start (none by default: every start reads them all)."""
 
-    def __init__(self, folder: Path | None = None):
+    def __init__(self, folder: Path | None = None, kept: Path | None = None, clock=time.monotonic):
         self.records_folder = (folder if folder is not None else claude_app_folder()) / "claude-code-sessions"
-        self._files: dict[str, tuple[tuple[int, int], Record | None]] = {}  # path → (size, time), what it held
+        self.kept = kept
+        self.clock = clock
+        # path → ((size, time), what it held): a record, or None for one left out (archived…)
+        self._files: dict[str, tuple[tuple[int, int], Record | None]] = _load(kept) if kept is not None else {}
+        self._unsaved = False
+        self._saved_at = clock()
 
-    def read(self) -> list[Record]:
-        found: dict[str, tuple[tuple[int, int], Record | None]] = {}
+    def read(self, seconds: float | None = None) -> list[Record]:
+        """Every chat. `seconds`: the changed records are read for about this long at most, the newest first; the
+        others are read the next time (one read before keeps what it held until then, a new one is left out)."""
+        end = None if seconds is None else self.clock() + seconds
+        stamped = []
         for path in self._paths():
             try:
                 info = os.stat(path)
             except OSError:
                 continue
-            stamp = (info.st_size, info.st_mtime_ns)
+            stamped.append((path, (info.st_size, info.st_mtime_ns)))
+        if end is not None:
+            stamped.sort(key=lambda item: item[1][1], reverse=True)
+        found: dict[str, tuple[tuple[int, int], Record | None]] = {}
+        changed = False
+        for path, stamp in stamped:
             known = self._files.get(path)
             if known is not None and known[0] == stamp:
                 found[path] = known
+                continue
+            if end is not None and self.clock() >= end:
+                if known is not None:
+                    found[path] = known  # with its old size and time: read the next time
                 continue
             try:
                 record = _parse(Path(path))
@@ -95,8 +120,38 @@ class AppCatalog:
                     continue
                 record = known[1]  # met while the app rewrites it: what it held last time
             found[path] = (stamp, record)
+            changed = True
+        if changed or len(found) != len(self._files):
+            self._unsaved = True
         self._files = found
+        if self._unsaved and self.clock() - self._saved_at >= SAVE_SECONDS:
+            self.save()
         return [record for _, record in found.values() if record is not None]
+
+    def save(self) -> None:
+        """Keeps what was read for the next start, if anything changed since it was last kept."""
+        if self.kept is None or not self._unsaved:
+            return
+        self._unsaved = False
+        self._saved_at = self.clock()
+        files = {path: [stamp[0], stamp[1], None if record is None else
+                        {"app_id": record.app_id, "bridge_id": record.bridge_id, "title": record.title,
+                         "folder": record.folder, "last_used": record.last_used}]
+                 for path, (stamp, record) in self._files.items()}
+        text = json.dumps({"version": CACHE_VERSION, "files": files}, ensure_ascii=False, separators=(",", ":"))
+        part = self.kept.with_name(f"{self.kept.name}.{os.getpid()}.{threading.get_ident()}.part")
+        try:
+            self.kept.parent.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with open(descriptor, "w", encoding="utf-8") as out:
+                out.write(text)
+            os.replace(part, self.kept)  # all at once: a start never finds half of it
+        except OSError as error:
+            log.warning("chat records: could not keep them in %s: %s", self.kept, error)
+            try:
+                os.unlink(part)
+            except OSError:
+                pass
 
     def _paths(self) -> list[str]:
         paths = []
@@ -113,8 +168,10 @@ class AppCatalog:
 class CatalogWatch:
     """Reads the app's chat records on a thread of its own, every LOOK_SECONDS, so that reading them all again after
     the app rewrote them (seconds) never holds the window back. latest() gives the last reading at once: None before
-    the first one. look() reads once on the caller's thread: the window does so before it shows, so that it opens
-    with its chats. The thread's first reading comes one LOOK_SECONDS after start()."""
+    the first one. look() reads once on the caller's thread: the window does so before it shows, for a moment, so
+    that it opens with its chats. The thread's first reading comes one LOOK_SECONDS after start(), when the window has
+    shown: one at once held the rest of the window back (0.64 s → 1.9 s, 937 records, 2026-12-07). stop() keeps what
+    was read for the next start."""
 
     def __init__(self, catalog: AppCatalog | None = None, every: float = LOOK_SECONDS):
         self.catalog = catalog if catalog is not None else AppCatalog()
@@ -133,13 +190,17 @@ class CatalogWatch:
     def stop(self) -> None:
         self._stop.set()
         self._thread = None
+        save = getattr(self.catalog, "save", None)
+        if save is not None:
+            save()
 
     def latest(self) -> list[Record] | None:
         return self._latest
 
-    def look(self) -> list[Record]:
-        """One reading now, on the caller's thread (only before start(): the catalog is not read on two at once)."""
-        self._latest = self.catalog.read()
+    def look(self, seconds: float | None = None) -> list[Record]:
+        """One reading now, on the caller's thread (only before start(): the catalog is not read on two at once).
+        `seconds`: read for about this long at most (AppCatalog.read)."""
+        self._latest = self.catalog.read() if seconds is None else self.catalog.read(seconds)
         return self._latest
 
     def _run(self) -> None:
@@ -148,6 +209,38 @@ class CatalogWatch:
                 self.look()
             except Exception:  # noqa: BLE001 — one bad reading never ends the watch
                 log.warning("chat records: a reading failed", exc_info=True)
+
+
+def _load(kept: Path) -> dict[str, tuple[tuple[int, int], Record | None]]:
+    """What an earlier start read (AppCatalog.save): nothing, when the file is missing or not as written."""
+    try:
+        data = json.loads(kept.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("version") != CACHE_VERSION or not isinstance(data.get("files"), dict):
+        return {}
+    files = {}
+    for path, item in data["files"].items():
+        if not (isinstance(item, list) and len(item) == 3 and all(_whole(n) for n in item[:2])):
+            continue
+        held = item[2]
+        if held is None:
+            files[path] = ((item[0], item[1]), None)
+            continue
+        if not isinstance(held, dict):
+            continue
+        app_id, bridge_id, title, folder, last_used = (held.get(k) for k in
+                                                       ("app_id", "bridge_id", "title", "folder", "last_used"))
+        if not (isinstance(app_id, str) and APP_ID.match(app_id) and (bridge_id is None or isinstance(bridge_id, str))
+                and isinstance(title, str) and isinstance(folder, str) and isinstance(last_used, (int, float))
+                and not isinstance(last_used, bool)):
+            continue
+        files[path] = ((item[0], item[1]), Record(app_id, bridge_id, title, folder, float(last_used)))
+    return files
+
+
+def _whole(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _folders(path: Path | str) -> list[str]:

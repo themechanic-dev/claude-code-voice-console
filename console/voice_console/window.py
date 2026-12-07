@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLay
 
 from voice_console import (APP_NAME, autostart, chat_status, dictations, mic_volume, monitors, place, received, theme,
                            transcript, voice_choice)
-from voice_console.catalog import AppCatalog, CatalogWatch, Entry, Project, Record, group
+from voice_console.catalog import RECORDS_FILE, AppCatalog, CatalogWatch, Entry, Project, Record, group
 from voice_console.chat_status import ActivityWatch, Doing
 from voice_console.graph import MARK, LevelGraph
 from voice_console.help import HelpDialog
@@ -45,7 +45,7 @@ from voice_console.backdrop import LOOK_FILE, Backdrop, read_background, stage_u
 from voice_console.phone_card import PhoneCard
 from voice_console.place import PLACE_FILE
 from voice_console.sessions import Chat, ChatReader, on_air
-from voice_console.reopen import chat_link, claude_app_pids, open_link
+from voice_console.reopen import AppRecords, chat_link, claude_app_pids, open_link
 from voice_console.routines import FAULT, OFF, RUNNING, WAITING, Routine, RoutineWatch, state_words
 from voice_console.settings import SettingsDialog
 from voice_console.voice_route import COMPUTER, PHONE, heard_from
@@ -65,6 +65,7 @@ MIC_FIRST_ROW = 4  # the mixer's rows for the microphones start here
 SAYING_LOOK_MS = 150  # while full screen is up, how often the mouth's sentence is looked at (for its subtitles)
 PLACE_WRITE_MS = 800  # the window's place is written this long after it last moved or changed size
 CHATS_FILE = "chats.json"  # in the settings folder: the folded projects
+FIRST_LOOK_SECONDS = 0.3  # the chat records read before the window shows, the newest first: the rest on a thread
 OPENING_SECONDS = 20.0  # a chat opened with a click says "opening" until it is on air, this long at most
 MECHANIC_GREETING_SECONDS = 90.0  # a visit's first message waits this long for the Mechanic chat to be on air
 PAGE_MARGIN = 18
@@ -369,10 +370,12 @@ class MainWindow(QMainWindow):
         self.reader = ChatReader(folder)
         self.catalog_watch = catalog if isinstance(catalog, CatalogWatch) else None
         if self.catalog_watch is None and QGuiApplication.platformName() != "offscreen":
-            self.catalog_watch = CatalogWatch(catalog)
+            self.catalog_watch = CatalogWatch(catalog or AppCatalog(kept=config_folder() / RECORDS_FILE))
         self.catalog = self.catalog_watch.catalog if self.catalog_watch is not None else catalog or AppCatalog()
         if self.catalog_watch is not None:
-            self.catalog_watch.look()  # opens with its chats; from now on read on the watch's thread
+            # Opens with its chats: what the last start read, and the newest of those that changed since, for a
+            # moment only (all of them took 5.4 s, 2026-12-07); the rest on the watch's thread, a second later.
+            self.catalog_watch.look(FIRST_LOOK_SECONDS)
             self.catalog_watch.start()
         self.open_chat = open_chat or (lambda app_id: open_link(chat_link(app_id)))
         self.chats_file = chats_file if chats_file is not None else config_folder() / CHATS_FILE
@@ -640,6 +643,8 @@ class MainWindow(QMainWindow):
         self._routines_shape: tuple | None = None
 
         self.reopener = reopener
+        if reopener is not None:  # finds the chat on air in the records already read, never reading them here
+            reopener.records = AppRecords(self.records)
         self.autostart_file = autostart_file or autostart.entry_file()
         # Pictures and tests (no screen) never write the real window's place unless given a file of their own.
         self.place_file = place_file if place_file is not None else config_folder() / PLACE_FILE

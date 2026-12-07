@@ -6,6 +6,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from voice_console import reopen
+from voice_console.catalog import AppCatalog, Record
 
 from voice_console.reopen import (GRACE_SECONDS, QUIET_SECONDS, AppChat, AppRecords, Reopener, chat_link,
                                   claude_app_folder, claude_app_pids)
@@ -23,7 +27,7 @@ class Reopening(unittest.TestCase):
         (records / f"{APP_ID}.json").write_text(json.dumps({"sessionId": APP_ID, "cliSessionId": BRIDGE_ID,
                                                             "title": "Continue MD2", "isArchived": False}))
         (records / "local_old.json").write_text(json.dumps({"cliSessionId": "gone", "isArchived": True}))
-        self.records = AppRecords(root / "Claude")
+        self.records = AppRecords(AppCatalog(root / "Claude").read)
         self.file = root / "config" / "reopen.json"
         self.now = [100.0]
         self.opened = []
@@ -39,6 +43,16 @@ class Reopening(unittest.TestCase):
         while self.now[0] < end:
             self.now[0] += 1
             reopener.look(on_air, running, pids)
+
+    def test_the_chat_is_found_in_the_records_already_read_never_by_reading_the_apps_files(self):
+        """Reading every record to find one held the console still for 5.6 s (937 records, 2026-12-07), and again
+        every half a minute while a chat with no record (one in a terminal) was on air."""
+        given = [Record(APP_ID, BRIDGE_ID, "Continue MD2", "/p", 0.0)]
+        with mock.patch.object(reopen.json, "loads", side_effect=AssertionError("read the app's records")), \
+                mock.patch.object(Path, "read_text", side_effect=AssertionError("read a file")):
+            self.assertEqual(AppRecords(lambda: given).find(BRIDGE_ID), AppChat(APP_ID, "Continue MD2"))
+            self.assertIsNone(AppRecords(lambda: given).find("a chat in a terminal"))
+            self.assertIsNone(AppRecords(lambda: None).find(BRIDGE_ID))  # before the first reading
 
     def test_the_chat_on_air_is_remembered_by_the_apps_own_id(self):
         reopener = self.make()

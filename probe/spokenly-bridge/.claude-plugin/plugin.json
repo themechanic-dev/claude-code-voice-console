@@ -1,5 +1,6 @@
 {
   "name": "spokenly-bridge",
-  "version": "0.12.5",
+  "version": "0.12.6",
+  "author": { "name": "the mechanic", "url": "https://github.com/themechanic-dev" },
   "description": "Probe: talk to Claude through Spokenly's \"Claude\" mode (interrupting Claude if it is busy, and ahead of anything queued before the words), and hear Claude's replies read aloud; only the chat you last opened or typed in is on air. Writes each chat's title and air state for the console, and takes the phone's messages and air changes that the console passes on; tells the mouth where the person last spoke or wrote from, so Claude's voice is heard there (the phone or this computer); passes on the files the person sends from the phone or the console, named at the end of the message, and the files picked in the console with the next voice message. Tells every chat of the console's `desk` command (the desktop's apps and windows) while it is in place, and reads Claude's questions with choices aloud."
 }

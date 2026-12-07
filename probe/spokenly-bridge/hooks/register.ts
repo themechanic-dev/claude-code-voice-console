@@ -444,6 +444,11 @@ export const register: Register = on => {
       void saveOwn?.()
     }
     return next(e)
+  }).catch(($, e, next) => {
+    // A failure here never keeps the person's words back: they go on as they were (as the engine would do without
+    // this), and the log says why.
+    $.ui.log(`prompt.submit failed (${next.error.message ?? next.error.kind}): passed on as it was`, { to: 'debug' })
+    return next(e)
   })
 
   on('session.append', ($, e, next) => {
@@ -479,6 +484,10 @@ export const register: Register = on => {
         } else queueSpeech($, folder, ++spokenCount, asked)
       }
     }
+    return next(e)
+  }).catch(($, e, next) => {
+    // A failure here never keeps a message out of the chat: it is stored as it was, only not read aloud.
+    $.ui.log(`session.append failed (${next.error.message ?? next.error.kind}): stored, not read aloud`, { to: 'debug' })
     return next(e)
   })
 

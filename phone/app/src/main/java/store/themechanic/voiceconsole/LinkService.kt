@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
@@ -14,6 +15,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import java.io.File
 import org.json.JSONException
 import org.json.JSONObject
@@ -22,7 +24,9 @@ import org.json.JSONObject
  * Keeps the phone connected to the console while the app is off screen: the screen dark, the phone in a pocket,
  * Claude's voice in the headphones. Once the app opens with a paired phone, this runs as a foreground service with a
  * notification that says so ("Connected to <computer>", and a Disconnect button), until the person presses Disconnect
- * or unpairs; opening the app connects again. While the app is on screen, it binds here and shows what this hears.
+ * or unpairs; opening the app connects again. It connects again by itself, too, after Android ended the app's process
+ * (it starts this again), after an update of the app or a restart of the phone ([StartAgain]), unless the person
+ * left it disconnected. While the app is on screen, it binds here and shows what this hears.
  * The files picked for the next message live here too ([Outbox]), so they keep going to the computer off screen, and
  * so do the files fetched from the computer to open or keep ([Downloads]).
  */
@@ -108,10 +112,26 @@ class LinkService : Service(), ConsoleLink.Listener, VoicePlayer.Listener, Outbo
             disconnect()
             return START_NOT_STICKY
         }
+        // No intent: Android started this again after it ended the app's process. ACTION_CONNECT_AGAIN: the app was
+        // updated or the phone started again. Either way with no screen: connect, unless the person said not to.
+        val again = intent == null || intent.action == ACTION_CONNECT_AGAIN
         // Started to stay connected off screen: Android wants the notification up at once.
-        startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        foreground = true
-        return START_NOT_STICKY
+        try {
+            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            foreground = true
+        } catch (e: IllegalStateException) {  // ForegroundServiceStartNotAllowedException: not allowed from here now
+            Log.w(MainActivity.TAG, "could not stay connected off screen", e)
+            if (!running) stopSelf()
+            return START_NOT_STICKY
+        }
+        if (again && !running) {
+            if (PairingStore.load(this) == null || leftDisconnected(this)) {
+                leaveForeground()
+                return START_NOT_STICKY
+            }
+            open()
+        }
+        return START_STICKY  // ended with the app's process (memory, say): Android starts it again, as above
     }
 
     override fun onDestroy() {
@@ -153,6 +173,7 @@ class LinkService : Service(), ConsoleLink.Listener, VoicePlayer.Listener, Outbo
     /** The app opened (or Connect was pressed): connect, and stay connected off screen once paired. */
     fun open() {
         running = true
+        remember(this, leftDisconnected = false)
         link.start()
         mechanic.start()
         if (PairingStore.load(this) != null) stayConnected()
@@ -161,6 +182,7 @@ class LinkService : Service(), ConsoleLink.Listener, VoicePlayer.Listener, Outbo
     /** The notification's Disconnect: no connection and no voice until the app opens again. */
     fun disconnect() {
         running = false
+        remember(this, leftDisconnected = true)
         voice.stop()
         link.stop()
         mechanic.stop()
@@ -434,6 +456,17 @@ class LinkService : Service(), ConsoleLink.Listener, VoicePlayer.Listener, Outbo
         const val CHANNEL = "link"
         const val NOTIFICATION_ID = 1
         const val ACTION_DISCONNECT = "store.themechanic.voiceconsole.DISCONNECT"
+        const val ACTION_CONNECT_AGAIN = "store.themechanic.voiceconsole.CONNECT_AGAIN"
+        private const val STATE = "link"  // preferences: whether the person left it disconnected
+
+        /** The notification's Disconnect was pressed and the app not opened since: nothing connects by itself. */
+        fun leftDisconnected(context: Context): Boolean =
+            context.getSharedPreferences(STATE, Context.MODE_PRIVATE).getBoolean("leftDisconnected", false)
+
+        private fun remember(context: Context, leftDisconnected: Boolean) {
+            context.getSharedPreferences(STATE, Context.MODE_PRIVATE)
+                .edit { putBoolean("leftDisconnected", leftDisconnected) }
+        }
         const val TAILSCALE_RETRY_MS = 60_000L
         const val MECHANIC_CHANNEL = "mechanic"
         const val MECHANIC_NOTIFICATION_ID = 2

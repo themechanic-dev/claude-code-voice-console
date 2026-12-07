@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"  # never a real window, whatever the desktop says
 # The console's own settings (the rain switch…) go to a folder of the tests, never the real one.
@@ -263,9 +264,9 @@ class Window(unittest.TestCase):
         on_the_window = []
 
         class Counting(AppCatalog):
-            def read(self):
+            def read(self, seconds=None):
                 on_the_window.append(threading.current_thread() is threading.main_thread())
-                return super().read()
+                return super().read(seconds)
 
         window = MainWindow(self.folder, catalog=CatalogWatch(Counting(app), every=0.01))
         try:
@@ -285,6 +286,51 @@ class Window(unittest.TestCase):
         readings = len(on_the_window)
         time.sleep(0.1)
         self.assertEqual(len(on_the_window), readings)
+
+    def test_the_first_look_reads_for_a_moment_and_the_rest_come_from_the_watch(self):
+        """937 records took 5.4 s to read before the window showed (2026-12-07): it now reads the newest for a
+        moment, and the watch's thread reads the rest at once."""
+        import voice_console.catalog as catalog_module
+        from voice_console.catalog import CatalogWatch
+        app = self.folder / "app"
+        for i in range(40):
+            path = self.record(app, f"local_c{i:02}", f"Chat {i:02}", "/home/u/Claude/Voice", 40 - i)
+            os.utime(path, ns=(10**18 + i * 10**9, 10**18 + i * 10**9))  # chat 39 the newest
+        real = catalog_module._parse
+
+        def slow(path):  # 40 of them: 3.2 s
+            time.sleep(0.08)
+            return real(path)
+
+        with mock.patch.object(catalog_module, "_parse", side_effect=slow):
+            started = time.monotonic()
+            window = MainWindow(self.folder, catalog=CatalogWatch(AppCatalog(app), every=0.01))
+            took = time.monotonic() - started
+            try:
+                first = [r.title for r in window.records()]
+                self.assertLess(took, 2.5)
+                self.assertIn("Chat 39", first)
+                self.assertLess(len(first), 40)
+                for _ in range(1000):
+                    if len(window.records()) == 40:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(len(window.records()), 40)
+            finally:
+                window.close()
+
+    def test_the_reopener_finds_the_chat_on_air_in_the_windows_records(self):
+        """It never reads the app's records itself on the window's thread (5.6 s for 937, 2026-12-07)."""
+        from voice_console.reopen import AppChat, Reopener
+        app = self.folder / "app"
+        self.record(app, "local_a1", "Voice panel", "/home/u/Claude/Voice", 1, bridge_id="bridge-a1")
+        reopener = Reopener(self.folder / "reopen.json", open_chat=lambda app_id: None)
+        window = MainWindow(self.folder, catalog=AppCatalog(app), reopener=reopener)
+        try:
+            self.assertEqual(reopener.records.find("bridge-a1"), AppChat("local_a1", "Voice panel"))
+            self.assertIsNone(reopener.records.find("a chat in a terminal"))
+        finally:
+            window.close()
 
     def click(self, window, row):
         for i in range(window.chat_list.count()):

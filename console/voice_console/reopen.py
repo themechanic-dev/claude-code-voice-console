@@ -27,7 +27,6 @@ log = logging.getLogger(__name__)
 REOPEN_FILE = "reopen.json"
 GRACE_SECONDS = 20.0  # no chat this long after a start: the person did not open one, so the console does
 QUIET_SECONDS = 120.0  # never twice within this long, whatever happens
-MISSING_RETRY_SECONDS = 30.0  # a chat the app has no record of yet is looked for again after this
 
 
 def claude_app_folder(env=os.environ, platform: str = sys.platform) -> Path:
@@ -61,29 +60,19 @@ class AppChat:
 
 
 class AppRecords:
-    """Finds the app's own id of a chat from the id the bridge knows. Looked up once per chat; a chat without a record
-    yet (a new chat, or one in a terminal) is looked up again after a while."""
+    """Finds the app's own id of a chat from the id the bridge knows, in the chat records as the console last read
+    them (`records()`: catalog.Record's, the window's, read on a thread of their own; none by default). Never reads
+    the app's records itself: they are many and big, and reading them all here, on the window's thread, held the
+    console still for 5.6 s, again every half a minute while a chat with no record was on air (2026-12-07)."""
 
-    def __init__(self, folder: Path | None = None, clock=time.monotonic):
-        self.folder = (folder if folder is not None else claude_app_folder()) / "claude-code-sessions"
-        self.clock = clock
-        self._found: dict[str, tuple[AppChat | None, float]] = {}
+    def __init__(self, records=lambda: []):
+        self.records = records
 
     def find(self, bridge_id: str) -> AppChat | None:
-        known = self._found.get(bridge_id)
-        if known is not None and (known[0] is not None or self.clock() - known[1] < MISSING_RETRY_SECONDS):
-            return known[0]
-        found = None
-        for record in self.folder.glob("*/*/local_*.json"):
-            try:
-                data = json.loads(record.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if isinstance(data, dict) and data.get("cliSessionId") == bridge_id and not data.get("isArchived"):
-                found = AppChat(record.stem, str(data.get("title") or ""))
-                break
-        self._found[bridge_id] = (found, self.clock())
-        return found
+        for record in self.records() or ():
+            if record.bridge_id == bridge_id:
+                return AppChat(record.app_id, record.title)
+        return None
 
 
 def open_link(url: str) -> bool:

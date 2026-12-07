@@ -1,5 +1,6 @@
 {
   "name": "omilia-local",
   "owner": { "name": "local" },
+  "description": "Voice Console's bridge, from this folder: Claude's chats spoken to and heard, on the computer and the phone.",
   "plugins": [{ "name": "spokenly-bridge", "source": "./" }]
 }
