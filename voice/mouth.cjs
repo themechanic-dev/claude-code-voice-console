@@ -39,7 +39,8 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
-const { speak, voiceFor } = require('./edge-tts.js');
+// MOUTH_TTS: a stand-in for edge-tts.js (the same speak and voiceFor), for tests.
+const { speak, voiceFor } = require(process.env.MOUTH_TTS || './edge-tts.js');
 const { toSpeech } = require('./speech-text.cjs');
 
 const SPOOL = path.resolve(process.argv[2] || '');
@@ -91,7 +92,9 @@ const PW_DUMP_EVERY = 3;          // ...and how many of those looks ask PipeWire
 const SETTLE_MS = 120;            // a spool file younger than this may still be being written
 const STALE_MS = 60_000;          // a message older than this is no longer worth saying
 const AHEAD = 2;                  // sentences synthesized ahead of the one playing
-const RETRIES = 3;                // edge-tts sometimes answers "No audio": try again
+// edge-tts answers "No audio" now and then, in bursts: tried again after each of these waits (about 15 s in all)
+// before a sentence is given up. Three tries within a second lost 59 sentences on 29–30/11/2026, 95 in five weeks.
+const RETRY_WAITS_MS = [500, 1000, 2000, 4000, 8000];
 const LOCK_WAIT_MS = 8000;        // the old mouth may take a moment to go: a reload, or the air moving to another session
 const TICK_MS = 1000;             // --from-mod: the tick on stdout
 const MIXER_POLL_MS = 200;        // how often to look for a new volume
@@ -137,20 +140,26 @@ const pending = [];          // { gen, text, lang, audio: Promise<Buffer|null> |
 let isPlaying = false;
 let player = null;
 
-async function synth(text, lang) {
-  for (let attempt = 1; attempt <= RETRIES; attempt++) {
+// The sentence's sound, or null: given up after the last wait, or stopped meanwhile (the person spoke).
+async function synth(item) {
+  for (let attempt = 1; ; attempt++) {
     try {
-      return await speak({ text, language: lang, voice: voiceGender });
+      return await speak({ text: item.text, language: item.lang, voice: voiceGender });
     } catch (e) {
       log(`synth attempt ${attempt} failed: ${e.message}`);
-      await sleep(300 * attempt);
+      if (attempt > RETRY_WAITS_MS.length) {
+        log(`a sentence was not said (${e.message}): ${item.text.slice(0, 80)}`);
+        return null;
+      }
+      if (item.gen !== generation) return null;
+      await sleep(RETRY_WAITS_MS[attempt - 1]);
+      if (item.gen !== generation) return null;
     }
   }
-  return null;
 }
 
 function prepareAhead() {
-  for (const item of pending.slice(0, AHEAD)) if (!item.audio) item.audio = synth(item.text, item.lang);
+  for (const item of pending.slice(0, AHEAD)) if (!item.audio) item.audio = synth(item);
 }
 
 // ---- Volume ---------------------------------------------------------------------------------------------------

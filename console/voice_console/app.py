@@ -3,15 +3,18 @@ the voice meters and the phone link, at its last size and place (the first time,
 
 from __future__ import annotations
 
+import faulthandler
 import logging
 import os
 import subprocess
 import sys
+import time
 
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication
 
 from voice_console import APP_NAME, autostart, place, setup_steps, stage_actions, theme, welcome, windows_helper
+from voice_console.collector import MainThreadCollector
 from voice_console.ducking import Ducker, OtherSounds, PipeWire
 from voice_console.levels import Meters, WindowsMeters
 from voice_console.mechanic import default_launcher
@@ -21,6 +24,8 @@ from voice_console.phone_adb import PortKeeper
 from voice_console.reopen import REOPEN_FILE, Reopener
 from voice_console.sessions import state_folder
 from voice_console.window import MainWindow
+
+CRASH_LOG = "crash.log"  # in the settings folder: the Python stacks of a crash, if there ever is one
 
 
 def no_console_windows() -> None:
@@ -52,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     if sys.platform.startswith("win"):
         no_console_windows()
+    _crash_stacks()
     place_file = config_folder() / place.PLACE_FILE
     chosen = place.choose_platform(place.remember_place(place_file))
     if chosen:
@@ -64,6 +70,9 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             logging.getLogger(__name__).warning("the console's entries could not be looked at", exc_info=True)
     app = QApplication(argv)
+    # Before the threads that read the chat records and the routines start: Python's collections run on the main
+    # thread only (collector.py: a collection on one of those threads ended the console nine times, 28/11–05/12).
+    MainThreadCollector(parent=app)
     if chosen:  # read once, just now: the programs the console starts (the Claude app, players…) choose their own
         os.environ.pop("QT_QPA_PLATFORM", None)  # (measured 2026-11-02: the Claude app it opened passed it on)
     app.setApplicationName(APP_NAME)
@@ -115,6 +124,27 @@ def main(argv: list[str] | None = None) -> int:
             window.show_setup(after=window.show_welcome)
     logging.getLogger(__name__).info("window on %s", QGuiApplication.platformName())
     return app.exec()
+
+
+_crash_file = None  # kept open for as long as the console runs: faulthandler writes to it when it ends by a crash
+
+
+def _crash_stacks() -> None:
+    """If the console ever ends by a crash (SIGSEGV…), the Python stack of every thread is written to crash.log in its
+    settings folder, with the time it started: a crash of 05/12/2026 showed only where it fell in C, and finding the
+    Python lines took its core."""
+    global _crash_file
+    try:
+        config_folder().mkdir(parents=True, exist_ok=True)
+        path = config_folder() / CRASH_LOG
+        if path.exists() and path.stat().st_size > 256_000:  # a line each start: the old ones go, now and then
+            path.replace(path.with_name(CRASH_LOG + ".old"))
+        _crash_file = open(path, "a", encoding="utf-8")  # noqa: SIM115 — kept open while the console runs
+        _crash_file.write(f"--- console started {time.strftime('%Y-%m-%d %H:%M:%S')}, pid {os.getpid()}\n")
+        _crash_file.flush()
+        faulthandler.enable(_crash_file, all_threads=True)
+    except (OSError, RuntimeError):
+        logging.getLogger(__name__).warning("the crash log could not be opened", exc_info=True)
 
 
 def _each(looks: list, nodes, dictating: bool, speaking: bool) -> None:
